@@ -78,6 +78,9 @@ function writeRequestDebug(cwd, request, files) {
   try {
     const dir = path.join(cwd, '.fuseway', 'debug');
     fs.mkdirSync(dir, { recursive: true });
+    // Ignores the folder, this file included, so the user's repo shows nothing new.
+    const ignore = path.join(dir, '.gitignore');
+    if (!fs.existsSync(ignore)) fs.writeFileSync(ignore, '*\n');
     fs.writeFileSync(path.join(dir, 'last-request.json'), JSON.stringify({ ts: new Date().toISOString(), build: installedBuild,
       vscodeVersion: vscode.version, requestKeys: Object.keys(request), command: request.command, promptChars: request.prompt?.length,
       references: (request.references || []).map(shape), toolReferences: (request.toolReferences || []).map((t) => ({ name: t.name, range: t.range })),
