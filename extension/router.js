@@ -8,7 +8,6 @@ const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
-const { which, command } = require('./which');
 
 const STATE = process.env.FUSEWAY_STATE_DIR || path.join(os.homedir(), '.local', 'state', 'fuseway');
 const USAGE_LOG = path.join(STATE, 'usage.jsonl');
@@ -19,6 +18,7 @@ const LIMIT_ERROR = /usage limit|rate limit|limit reached|quota|\b429\b/i;
 
 const LABELS = { local: 'Local model', claude: 'Claude', codex: 'Codex', grok: 'Grok' };
 const readJson = (p, fallback) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return fallback; } };
+const { which, command } = require('./which');
 const CLAUDE = process.env.CLAUDE_BIN || which('claude');
 const GROK = process.env.GROK_BIN || which('grok');
 const CODEX = process.env.CODEX_BIN || which('codex', ['/usr/lib/chatgpt/resources/codex']);
