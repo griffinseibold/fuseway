@@ -25,9 +25,13 @@ const MANAGED = '# managed by fuseway: rerun `fuseway model` to update';
 
 const read = (p) => readFileSync(p, 'utf8');
 const template = (name) => read(join(FUSEWAY, 'template', name));
-// On Windows, commands are found with one of PATHEXT's extensions (claude.cmd, codex.exe).
-const EXTS = platform() === 'win32' ? ['', ...(process.env.PATHEXT || '.EXE;.CMD;.BAT').toLowerCase().split(';')] : [''];
+// On Windows, commands are found with one of PATHEXT's extensions (claude.cmd, codex.exe), never bare: npm puts an
+// extensionless sh script next to each .cmd shim, and Windows can't run it.
+const EXTS = platform() === 'win32' ? (process.env.PATHEXT || '.EXE;.CMD;.BAT').toLowerCase().split(';').filter(Boolean) : [''];
 const which = (name) => (process.env.PATH || '').split(delimiter).flatMap((d) => EXTS.map((e) => join(d, name + e))).find(existsSync);
+// Node spawns a .cmd or .bat only through a shell. Only for fixed arguments: cmd.exe would mangle free text.
+const viaShell = (bin, args) => (platform() === 'win32' && /\.(cmd|bat)$/i.test(bin)
+  ? [`"${bin}"`, args.map((a) => `"${a}"`), { shell: true }] : [bin, args, {}]);
 const MODELS_DIR = join(homedir(), 'models');
 
 // ---------- init ----------
@@ -432,7 +436,8 @@ function extension() {
   execFileSync(process.execPath, [join(FUSEWAY, 'extension', 'build.mjs'), vsix], { stdio: 'inherit' });
   const code = which('code') || which('code-insiders');
   if (!code) return console.log(`VS Code CLI not found. Install ${vsix} with "Extensions: Install from VSIX…".`);
-  execFileSync(code, ['--install-extension', vsix, '--force'], { stdio: ['ignore', 'inherit', 'ignore'] });
+  const [file, argv, opts] = viaShell(code, ['--install-extension', vsix, '--force']);
+  execFileSync(file, argv, { ...opts, stdio: ['ignore', 'inherit', 'ignore'] });
   console.log('Installed. A new install is ready right away; an update loads after "Developer: Reload Window".');
   if (!existsSync(LOCAL_CONFIG)) console.log('No local model configured yet: run `fuseway model` so @fuseway can route to it.');
 }
@@ -442,7 +447,8 @@ function extension() {
 const CODEX_BUNDLED = '/usr/lib/chatgpt/resources/codex';
 // Some CLIs print status to stderr, so keep both streams.
 const quiet = (bin, args) => {
-  const r = spawnSync(bin, args, { encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] });
+  const [file, argv, opts] = viaShell(bin, args);
+  const r = spawnSync(file, argv, { ...opts, encoding: 'utf8', timeout: 15_000, stdio: ['ignore', 'pipe', 'pipe'] });
   return { ok: r.status === 0, out: `${r.stdout || ''}${r.stderr || ''}` };
 };
 

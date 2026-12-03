@@ -8,6 +8,7 @@ const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { which, command } = require('./which');
 
 const STATE = process.env.FUSEWAY_STATE_DIR || path.join(os.homedir(), '.local', 'state', 'fuseway');
 const USAGE_LOG = path.join(STATE, 'usage.jsonl');
@@ -18,10 +19,6 @@ const LIMIT_ERROR = /usage limit|rate limit|limit reached|quota|\b429\b/i;
 
 const LABELS = { local: 'Local model', claude: 'Claude', codex: 'Codex', grok: 'Grok' };
 const readJson = (p, fallback) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return fallback; } };
-function which(name, fallbacks = []) {
-  for (const dir of (process.env.PATH || '').split(path.delimiter)) if (fs.existsSync(path.join(dir, name))) return path.join(dir, name);
-  return fallbacks.find((f) => fs.existsSync(f)) || name;
-}
 const CLAUDE = process.env.CLAUDE_BIN || which('claude');
 const GROK = process.env.GROK_BIN || which('grok');
 const CODEX = process.env.CODEX_BIN || which('codex', ['/usr/lib/chatgpt/resources/codex']);
@@ -417,7 +414,9 @@ function codexEvent(s, e) {
 function spawnCli(bin, args, { cwd, signal, onLine } = {}) {
   if (signal?.aborted) return Promise.reject(new BackendError('cancelled', false));
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { cwd, env: { ...process.env, FUSION_CHILD: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+    let cmd;
+    try { cmd = command(bin); } catch (e) { return reject(new BackendError(e.message, false)); }
+    const child = spawn(cmd.file, [...cmd.args, ...args], { cwd, env: { ...process.env, ...cmd.env, FUSION_CHILD: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '', err = '', buf = '';
     const abort = () => child.kill('SIGTERM');
     signal?.addEventListener('abort', abort);
