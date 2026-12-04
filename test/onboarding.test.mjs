@@ -1,0 +1,133 @@
+// A fresh install: what @fuseway says with nothing connected, the status bar, the local-model switch, model
+// settings, and what headless Claude is allowed to run.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { runInNewContext } from 'node:vm';
+
+const require = createRequire(import.meta.url);
+const St = require('../extension/status.js');
+
+// The real chat handler with a fake vscode. settings: fuseway.* values; installed: which CLIs exist.
+async function chat(prompt, { command, settings = {}, installed = { claude: true, codex: true }, local = null, reply = {}, fail } = {}) {
+  let callback, statusItem;
+  const calls = [], shown = [], buttons = [];
+  const vscode = {
+    workspace: { getConfiguration: () => ({ get: (k, fallback) => (k in settings ? settings[k] : fallback) }), workspaceFolders: [{ uri: { fsPath: mkdtempSync(join(tmpdir(), 'fuseway-onboarding-')) } }],
+      asRelativePath: (u) => u.fsPath, onDidChangeConfiguration: () => ({ dispose() {} }) },
+    window: { createOutputChannel: () => ({ appendLine() {}, append() {}, show() {} }), setStatusBarMessage() {}, onDidCloseTerminal: () => ({ dispose() {} }),
+      createStatusBarItem: () => (statusItem = { show() {}, dispose() {} }) },
+    chat: { createChatParticipant: (_id, cb) => { callback = cb; return { onDidReceiveFeedback() {} }; } },
+    commands: { registerCommand: () => ({}) }, ChatRequestTurn: class {}, ChatResponseTurn: class {}, Uri: class {}, ChatResultFeedbackKind: { Helpful: 1 },
+    StatusBarAlignment: { Right: 2 }, MarkdownString: class { constructor(v) { this.value = v; } }, ThemeColor: class { constructor(id) { this.id = id; } },
+  };
+  const L = { ...require('../extension/learner.js'), append() {}, tick: async () => {} };
+  const Rt = require('../extension/router.js');
+  const r = { ...Rt, localConfig: () => local, readLimits: () => ({}), installed: () => installed,
+    classifyWith: async () => ({ tier: 'local', trail: ['local'], paidTokens: 0, ms: 1 }),
+    run: async (backend, opts) => { calls.push({ backend, opts }); if (fail) throw new Rt.BackendError(fail, false); return { text: 'done', model: 'm', inTok: 1, outTok: 1, ms: 1, ...reply }; } };
+  const filename = resolve('extension/extension.js'), module = { exports: {} }, localRequire = createRequire(filename);
+  const overrides = { vscode, './router': r, './learner': L };
+  runInNewContext(readFileSync(filename, 'utf8'), { module, exports: module.exports, require: (id) => overrides[id] || localRequire(id), __dirname: resolve('extension'),
+    process, Buffer, AbortController, AbortSignal, fetch, setTimeout: () => 1, clearTimeout() {} }, { filename });
+  module.exports.activate({ subscriptions: [], globalState: { get: () => true } });
+  const result = await callback({ prompt, command, references: [] }, { history: [] }, { markdown: (m) => shown.push(m), progress() {}, button: (b) => buttons.push(b) },
+    { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) });
+  return { calls, shown: shown.join(''), buttons, result, statusItem };
+}
+
+test('with no CLI connected, @fuseway explains and offers Connect instead of failing', async () => {
+  const none = await chat('plan the cache layer', { installed: { claude: false, codex: false } });
+  assert.equal(none.calls.length, 0);
+  assert.match(none.shown, /Claude Code or Codex/);
+  assert.deepEqual(none.buttons.map((b) => b.command), ['fuseway.connect']);
+  assert.match(none.statusItem.text, /connect Claude or Codex/);
+  // A forced provider that isn't installed gets the same help; the other provider being there doesn't matter.
+  const forced = await chat('hi', { command: 'codex', installed: { claude: true, codex: false } });
+  assert.equal(forced.calls.length, 0);
+  assert.match(forced.shown, /Codex/);
+  // One CLI is enough.
+  const one = await chat('plan the cache layer', { installed: { claude: false, codex: true } });
+  assert.equal(one.calls[0].backend, 'codex');
+});
+
+test('a signed-out CLI error offers the sign-in button; other errors do not', async () => {
+  const out = await chat('explain this', { fail: 'Claude: Not logged in · Please run /login' });
+  assert.match(out.shown, /Not logged in/);
+  assert.deepEqual(out.buttons.map((b) => b.command), ['fuseway.connect']);
+  const other = await chat('explain this', { fail: 'Claude: exited 1' });
+  assert.equal(other.buttons.length, 0);
+});
+
+test('useLocalModel off sends everything by role even with a local model set up', async () => {
+  const local = { model: 'qwen', url: 'http://localhost:8080/v1', contextWindow: 65536 };
+  const on = await chat('add a docstring to add()', { local });
+  assert.equal(on.calls[0].backend, 'local');
+  assert.match(on.statusItem.text, /local/);
+  const off = await chat('add a docstring to add()', { local, settings: { useLocalModel: false } });
+  assert.notEqual(off.calls[0].backend, 'local');
+  assert.doesNotMatch(off.statusItem.text, /local/);
+});
+
+test('model settings apply in every mode; empty means each role picks', async () => {
+  const byRole = await chat('plan the cache layer');
+  assert.equal(byRole.calls[0].opts.claudeModel, 'opus');
+  const pinned = await chat('plan the cache layer', { settings: { claudeModel: 'haiku' } });
+  assert.equal(pinned.calls[0].opts.claudeModel, 'haiku');
+  const effort = await chat('the export test is failing', { settings: { codexEffort: 'low' } });
+  assert.deepEqual([effort.calls[0].backend, effort.calls[0].opts.codexEffort], ['codex', 'low']);
+  const local = { model: 'qwen', url: 'http://localhost:8080/v1', contextWindow: 65536 };
+  const localFirst = await chat('add a docstring to add()', { local, settings: {}, installed: { claude: true, codex: true } });
+  assert.equal(localFirst.calls[0].opts.claudeModel, 'sonnet');
+});
+
+test('commands Claude was not allowed to run are named in the reply', async () => {
+  const res = await chat('build the export', { reply: { denied: ['node scripts/repro.js'] } });
+  assert.match(res.shown, /wasn't allowed to run\*\* `node scripts\/repro\.js`/);
+  assert.match(res.shown, /permissions\.allow/);
+});
+
+test('the status bar shows what is left of each subscription and whether the local model is on', () => {
+  const now = Date.UTC(2026, 11, 3, 12);
+  const limits = { claude: { used: 0.4, resetsAt: now / 1000 + 3600, weekUsed: 0.7 }, codex: { used: 0.1, resetsAt: now / 1000 + 3600 } };
+  const s = St.summary({ limits, installed: { claude: true, codex: true }, mode: 'roles', now });
+  assert.equal(s.text, '$(arrow-swap) Claude 30% · Codex 90%');
+  assert.match(s.tooltip, /\*\*Claude:\*\* 60% of the 5-hour window left .*30% of the week left/);
+  assert.match(s.tooltip, /No local model set up/);
+  const fresh = St.summary({ limits: {}, installed: { claude: true, codex: false }, mode: 'roles', now });
+  assert.equal(fresh.text, '$(arrow-swap) Claude ✓');
+  assert.match(fresh.tooltip, /usage appears after its first request/);
+  assert.match(fresh.tooltip, /\*\*Codex:\*\* not connected/);
+  const local = St.summary({ limits, installed: { claude: true, codex: true }, mode: 'local-first', local: { model: 'qwen' }, now });
+  assert.match(local.text, / · local$/);
+  const off = St.summary({ limits, installed: { claude: true, codex: true }, mode: 'roles', local: { model: 'qwen' }, useLocalModel: false, now });
+  assert.match(off.tooltip, /local model is turned off/);
+  const blocked = St.summary({ limits: { claude: { used: 1, resetsAt: now / 1000 + 60, blocked: true } }, installed: { claude: true }, now });
+  assert.match(blocked.text, /Claude 0%/);
+  assert.equal(St.summary({ installed: {} }).warning, true);
+});
+
+test('headless Claude may run tests when it can edit, only git reads when it cannot, and reports denials', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'fuseway-fake-claude-'));
+  const fake = join(dir, 'claude');
+  // Prints the arguments it got, then a result with one permission denial.
+  writeFileSync(fake, `#!${process.execPath}\nconst args = process.argv.slice(2);\nconsole.log(JSON.stringify({ type: 'result', result: JSON.stringify(args), session_id: 's', usage: { input_tokens: 1, output_tokens: 1 }, permission_denials: [{ tool_name: 'Bash', tool_input: { command: 'node repro.js' } }, { tool_name: 'Bash', tool_input: { command: 'node repro.js' } }] }));\n`);
+  chmodSync(fake, 0o755);
+  const before = process.env.CLAUDE_BIN, state = process.env.FUSEWAY_STATE_DIR;
+  process.env.CLAUDE_BIN = fake; process.env.FUSEWAY_STATE_DIR = dir;
+  t.after(() => { process.env.CLAUDE_BIN = before ?? ''; if (before === undefined) delete process.env.CLAUDE_BIN; process.env.FUSEWAY_STATE_DIR = state ?? ''; if (state === undefined) delete process.env.FUSEWAY_STATE_DIR; });
+  const Rt = require('../extension/router.js');
+  const edit = await Rt.run('claude', { prompt: 'build it', cwd: dir, allowEdits: true });
+  const args = JSON.parse(edit.text);
+  const allowed = args.slice(args.indexOf('--allowedTools') + 1, args.indexOf('--strict-mcp-config'));
+  assert.ok(allowed.includes('Bash(npm test:*)') && allowed.includes('Bash(git diff:*)') && allowed.includes('Bash(pytest:*)'));
+  assert.deepEqual(edit.denied, ['node repro.js']);
+  const read = JSON.parse((await Rt.run('claude', { prompt: 'plan it', cwd: dir, allowEdits: false })).text);
+  const readAllowed = read.slice(read.indexOf('--allowedTools') + 1, read.indexOf('--strict-mcp-config'));
+  assert.ok(readAllowed.includes('Bash(git log:*)'));
+  assert.ok(!readAllowed.some((a) => a.startsWith('Bash(npm')));
+  assert.equal(read[read.indexOf('--permission-mode') + 1], 'plan');
+});

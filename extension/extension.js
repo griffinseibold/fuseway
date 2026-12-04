@@ -9,6 +9,7 @@ const path = require('path');
 const r = require('./router');
 const L = require('./learner');
 const Ro = require('./roles');
+const St = require('./status');
 
 const FORCED = ['local', 'claude', 'codex', 'grok'];
 const ROOT = fs.existsSync(path.join(__dirname, 'bin', 'fuseway.mjs')) ? __dirname : path.join(__dirname, '..');
@@ -88,6 +89,7 @@ function writeRequestDebug(cwd, request, files) {
   } catch {}
 }
 
+const pinnedModels = (c) => Object.fromEntries([['claudeModel', c.get('claudeModel', '')], ['codexEffort', c.get('codexEffort', '')], ['codexModel', c.get('codexModel', '')]].filter(([, v]) => v));
 const agentKey =(backend, res) => [backend, res.model || 'unknown', res.effort, res.execution || 'agent'].filter(Boolean).join(':');
 let busy = 0;
 let backgroundController;
@@ -128,11 +130,20 @@ async function handleRequest(request, context, stream, signal) {
   const local = r.localConfig();
   if (request.command === 'stats') { stream.markdown(L.statsMarkdown(L.load(), local?.model)); return {}; }
 
-  const mode = Ro.routingMode(c.get('routing', 'auto'), !!local);
+  const mode = Ro.routingMode(c.get('useLocalModel', true), !!local);
   const learning = c.get('learning.enabled', true);
   const turns = turnsFrom(context.history);
   if (learning) resolvePrevious(turns.at(-1)?.meta, request.prompt, request.command);
   const forced = FORCED.includes(request.command);
+  // Nothing can answer without Claude Code or Codex (a local model alone covers only local-first and /local).
+  const cliNeeded = ['claude', 'codex'].includes(request.command) ? [request.command]
+    : mode === 'roles' && !['local', 'grok'].includes(request.command) ? ['claude', 'codex'] : [];
+  if (cliNeeded.length && !cliNeeded.some((b) => r.installed()[b])) {
+    stream.markdown(`Fuseway runs each request through ${cliNeeded.length > 1 ? 'Claude Code or Codex' : r.LABELS[cliNeeded[0]]}, signed in to your own plan, and neither is set up on this machine yet. ` +
+      'Connect the one for the plan you have (Claude Pro or Max, or a ChatGPT plan with Codex). A terminal installs it and signs you in, then ask again.');
+    stream.button({ command: 'fuseway.connect', title: 'Connect Claude or Codex' });
+    return {};
+  }
   const frontier = (prefer = c.get('frontier', 'balance')) => r.pickFrontier(r.readLimits(), prefer, Date.now(),
     { claude: c.get('claudeReserve', 0.2), codex: c.get('codexReserve', 0) });
   const files = await attachedFiles(request);
@@ -184,10 +195,12 @@ async function handleRequest(request, context, stream, signal) {
     stream.progress(`${r.LABELS[b]} is working…`);
     const p = execution === 'direct' ? { prompt } : r.plan(turns, b, prompt);
     try {
-      const res = await r.run(b, { ...p, execution, cwd, addDirs: r.attachmentDirs(files, cwd), claudeModel: c.get('claudeModel', 'sonnet'),
-        codexEffort: c.get('codexEffort', 'medium'), codexModel: c.get('codexModel', ''), grokModel: c.get('grokModel', ''), signal, onProgress: (m) => stream.progress(m),
+      const res = await r.run(b, { ...p, execution, cwd, addDirs: r.attachmentDirs(files, cwd), claudeModel: 'sonnet',
+        codexEffort: 'medium', codexModel: '', grokModel: c.get('grokModel', ''), signal, onProgress: (m) => stream.progress(m),
         // The role turns edits off for read-only work and, in roles mode, picks the model.
-        ...Ro.roleOptions(role, b, { allowEdits: c.get('allowEdits', true) }, { models: mode === 'roles' }) });
+        ...Ro.roleOptions(role, b, { allowEdits: c.get('allowEdits', true) }, { models: mode === 'roles' }),
+        // A model or effort the user set applies to every request, in either mode.
+        ...pinnedModels(c) });
       signal.throwIfAborted();
       if (!res.text?.trim()) throw Object.assign(new r.BackendError('empty reply', false), { result: res, ms: res.ms });
       res.execution = execution;
@@ -229,6 +242,8 @@ async function handleRequest(request, context, stream, signal) {
   // The agent has exited by now; say so, so a reply that ends mid-plan isn't read as work still running.
   const stopped = r.unfinished(res.text);
   if (stopped) stream.markdown(`\n\n> **Stopped before finishing.** ${r.LABELS[backend]} ended its run while saying it would do more. No agent is still working on this. Reply \`continue\` to pick it back up.`);
+  if (res.denied?.length) stream.markdown(`\n\n> **${r.LABELS[backend]} wasn't allowed to run** ${res.denied.slice(0, 5).map((d) => `\`${d.slice(0, 80)}\``).join(', ')}. ` +
+    'Fuseway pre-approves common test, build and lint commands. To allow more, add them to `permissions.allow` in `.claude/settings.json`, or send the request to Codex with `/codex`.');
   const model = res.model === 'unknown' && res.requestedModel ? `unknown; requested ${res.requestedModel}` : r.displayModel(res.model);
   stream.markdown(`\n\n---\n*${stopped ? 'Stopped early' : 'Done'}, no agent still working · ${r.LABELS[backend]} (${model}${res.effort ? ` · ${res.effort} effort` : res.requestedEffort ? ` · requested ${res.requestedEffort} effort` : ''}) · ${res.execution} · ${res.inTok === undefined ? 'unknown' : k(res.inTok)} in / ${res.outTok === undefined ? 'unknown' : k(res.outTok)} out${res.usageIncomplete ? ' · usage incomplete' : ''} · ${trail.join(' → ')}*`);
   return { metadata: { backend, role: role.id, sessionId: res.sessionId, model: res.model, decisionId: decision?.id, attempt: learning ? attemptInfo : undefined } };
@@ -248,7 +263,7 @@ function reconsider() {
 function learnSoon() {
   const c = vscode.workspace.getConfiguration('fuseway');
   // Roles mode has no router to score, and the learner's paid tests would spend quota nobody asked for.
-  if (!c.get('learning.enabled', true) || Ro.routingMode(c.get('routing', 'auto'), !!r.localConfig()) !== 'local-first') return;
+  if (!c.get('learning.enabled', true) || Ro.routingMode(c.get('useLocalModel', true), !!r.localConfig()) !== 'local-first') return;
   clearTimeout(learnTimer);
   learnTimer = setTimeout(async () => {
     if (busy || learning) return learnSoon();
@@ -278,28 +293,97 @@ function cli(args, { show = true } = {}) {
   });
 }
 
-// Runs setup commands where the user can watch and answer prompts. "fuseway …" means the bundled CLI, run with
-// VS Code's own Node (ELECTRON_RUN_AS_NODE makes the VS Code binary behave as Node; it doesn't affect claude or codex).
-function inTerminal(commands) {
-  const self = `${process.platform === 'win32' ? '& ' : ''}"${process.execPath}" "${CLI}"`;
-  const term = vscode.window.createTerminal({ name: 'Fuseway setup', env: { ELECTRON_RUN_AS_NODE: '1' } });
+// Runs the bundled CLI in a terminal, where the user can watch and answer prompts (signing in, confirming a
+// download). The terminal's process is the CLI itself, run by VS Code's own Node, so no shell parses the command:
+// the same on bash, PowerShell and cmd.exe. The CLI runs each step in order and waits for it.
+function inTerminal(args, name = 'Fuseway setup') {
+  const term = vscode.window.createTerminal({ name, shellPath: process.execPath, shellArgs: [CLI, ...args], env: { ELECTRON_RUN_AS_NODE: '1' } });
   term.show();
-  for (const c of commands) term.sendText(c.replace(/^fuseway\b/, self));
+  return term;
 }
 
+// Asks which plans the user has, then installs and signs in to the matching CLIs.
+async function connect() {
+  const have = r.installed();
+  const picks = await vscode.window.showQuickPick([
+    { label: 'Claude', description: have.claude ? 'Claude Code is installed' : 'Claude Pro or Max: installs Claude Code', value: 'claude', picked: !have.claude && !have.codex },
+    { label: 'ChatGPT', description: have.codex ? 'Codex is installed' : 'a ChatGPT plan with Codex: installs Codex', value: 'codex' }],
+  { title: 'Fuseway: which plans do you have?', placeHolder: 'Pick one or both. A terminal installs what is missing and signs you in.', canPickMany: true });
+  if (picks?.length) inTerminal(['connect', ...picks.map((p) => p.value)]);
+}
+
+function toggleLocalModel() {
+  const c = vscode.workspace.getConfiguration('fuseway');
+  if (!r.localConfig()) return setUpModel();
+  const on = !c.get('useLocalModel', true);
+  return c.update('useLocalModel', on, vscode.ConfigurationTarget.Global)
+    .then(() => vscode.window.setStatusBarMessage(`Fuseway: local model ${on ? 'on' : 'off'}`, 5000));
+}
+
+async function setUpModel() {
+  const pick = await vscode.window.showInformationMessage('Fuseway: set up a local model?', { modal: true,
+    detail: 'Fuseway looks for a model server you already run (Ollama, LM Studio, llama.cpp, vLLM). If there is none, it recommends a model for your GPU, downloads it and starts it in Docker, asking before each step. Easy requests then stay on your machine for free.' },
+  'Set Up');
+  if (pick) inTerminal(['model', '--install']);
+}
+
+function openUsage() {
+  return vscode.commands.executeCommand('workbench.action.chat.open', { query: '@fuseway /usage' });
+}
+
+let statusItem;
+function refreshStatus() {
+  if (!statusItem) return;
+  const c = vscode.workspace.getConfiguration('fuseway');
+  const local = r.localConfig();
+  let limits = {};
+  try { limits = r.readLimits(); } catch {}
+  const s = St.summary({ limits, installed: r.installed(), local, useLocalModel: c.get('useLocalModel', true), mode: Ro.routingMode(c.get('useLocalModel', true), !!local) });
+  statusItem.text = s.text;
+  statusItem.tooltip = new vscode.MarkdownString(s.tooltip);
+  statusItem.backgroundColor = s.warning ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
+  statusItem.show();
+}
+
+async function menu() {
+  const c = vscode.workspace.getConfiguration('fuseway');
+  const local = r.localConfig(), have = r.installed();
+  const items = [
+    { label: '$(graph) Show subscription usage', run: openUsage },
+    local ? { label: c.get('useLocalModel', true) ? '$(circle-slash) Turn the local model off' : '$(check) Turn the local model on', description: local.model, run: toggleLocalModel }
+      : { label: '$(server) Set up a local model…', description: 'optional: easy requests stay on your machine for free', run: setUpModel },
+    { label: '$(plug) Connect Claude or Codex…', description: [have.claude && 'Claude', have.codex && 'Codex'].filter(Boolean).join(' and ') + (have.claude || have.codex ? ' installed' : 'none installed yet'), run: connect },
+    { label: '$(checklist) Check setup', run: () => cli(['doctor']) },
+    { label: '$(gear) Settings', run: () => vscode.commands.executeCommand('workbench.action.openSettings', '@ext:griffinseibold.fuseway') },
+  ];
+  const pick = await vscode.window.showQuickPick(items, { title: 'Fuseway' });
+  if (pick) await pick.run();
+  refreshStatus();
+}
+
+// On startup: with neither Claude Code nor Codex signed in, offer to connect one. A local model that is configured
+// but not answering gets an offer to turn it off. Everything else optional stays quiet.
 async function startupCheck(ctx) {
   if (ctx.globalState.get('fuseway.quietSetup')) return;
   const { out } = await cli(['doctor', '--json'], { show: false });
   let results = [];
   try { results = JSON.parse(out); } catch { return; }
-  const todo = results.filter((x) => !x.ok && !x.optional);
-  if (!todo.length) return;
-  const runnable = [...new Set(todo.map((x) => x.run).filter(Boolean))];
-  const pick = await vscode.window.showWarningMessage(`Fuseway: ${todo.map((x) => x.name).join(', ')} need${todo.length === 1 ? 's' : ''} setting up.`,
-    ...(runnable.length ? ['Set Up'] : []), 'Show Details', "Don't Ask Again");
-  if (pick === "Don't Ask Again") return ctx.globalState.update('fuseway.quietSetup', true);
-  if (pick === 'Set Up') return inTerminal([...runnable, 'fuseway doctor']);
-  if (pick) await cli(['doctor']);
+  const agents = results.filter((x) => x.name === 'Claude Code CLI' || x.name === 'Codex CLI');
+  if (agents.length && !agents.some((x) => x.ok)) {
+    const pick = await vscode.window.showInformationMessage('Fuseway uses your Claude or ChatGPT plan through Claude Code or Codex. Connect one to start.',
+      'Connect…', "Don't Ask Again");
+    if (pick === "Don't Ask Again") return ctx.globalState.update('fuseway.quietSetup', true);
+    if (pick) return connect();
+    return;
+  }
+  const localCheck = results.find((x) => x.name === 'Local model' && !x.ok && !x.optional);
+  if (localCheck && vscode.workspace.getConfiguration('fuseway').get('useLocalModel', true)) {
+    const pick = await vscode.window.showWarningMessage(`Fuseway: the local model is ${localCheck.detail}. Requests go to Claude or Codex until it answers.`,
+      'Turn Local Model Off', 'Show Details', "Don't Ask Again");
+    if (pick === 'Turn Local Model Off') return toggleLocalModel();
+    if (pick === "Don't Ask Again") return ctx.globalState.update('fuseway.quietSetup', true);
+    if (pick) await cli(['doctor']);
+  }
 }
 
 exports.activate = (ctx) => {
@@ -313,12 +397,16 @@ exports.activate = (ctx) => {
       return await handle(request, context, stream, token);
     } catch (e) {
       stream.markdown(`**fuseway:** ${token.isCancellationRequested ? 'cancelled' : e.message}`);
+      // A CLI that is installed but signed out fails here; offer the fix.
+      if (!token.isCancellationRequested && /not logged in|log ?in|sign(ed)? ?in|unauthori[sz]ed|authenticat/i.test(e.message)) stream.button({ command: 'fuseway.connect', title: 'Sign In to Claude or Codex' });
       return { errorDetails: { message: e.message } };
     } finally {
       busy--;
       learnSoon();
+      refreshStatus();
     }
   });
+  if (vscode.Uri.joinPath && ctx.extensionUri) participant.iconPath = vscode.Uri.joinPath(ctx.extensionUri, 'icon.png');
   participant.onDidReceiveFeedback((e) => {
     const m = e.result?.metadata;
     if (!m?.attempt && !m?.decisionId) return;
@@ -328,9 +416,20 @@ exports.activate = (ctx) => {
     reconsider();
   });
   const folder = () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-  ctx.subscriptions.push(participant, output,
+  statusItem = vscode.window.createStatusBarItem?.('fuseway.status', vscode.StatusBarAlignment?.Right, 100);
+  if (statusItem) { statusItem.name = 'Fuseway'; statusItem.command = 'fuseway.menu'; }
+  // Readings change as the user works in Claude Code and Codex directly, so look again every two minutes.
+  const timers = require('timers');
+  const timer = timers.setInterval(refreshStatus, 120_000);
+  timer.unref?.();
+  ctx.subscriptions.push(participant, output, ...(statusItem ? [statusItem] : []), { dispose: () => timers.clearInterval(timer) },
+    vscode.workspace.onDidChangeConfiguration?.((e) => { if (e.affectsConfiguration('fuseway')) refreshStatus(); }) || { dispose() {} },
+    vscode.window.onDidCloseTerminal?.(() => refreshStatus()) || { dispose() {} },
+    vscode.commands.registerCommand('fuseway.menu', menu),
+    vscode.commands.registerCommand('fuseway.connect', connect),
+    vscode.commands.registerCommand('fuseway.toggleLocalModel', toggleLocalModel),
     vscode.commands.registerCommand('fuseway.checkSetup', () => cli(['doctor'])),
-    vscode.commands.registerCommand('fuseway.setUpModel', () => inTerminal(['fuseway model --install'])),
+    vscode.commands.registerCommand('fuseway.setUpModel', setUpModel),
     vscode.commands.registerCommand('fuseway.addToRepo', async () => {
       if (!folder()) return vscode.window.showErrorMessage('Fuseway: open a folder first.');
       const pick = await vscode.window.showQuickPick([
@@ -339,5 +438,6 @@ exports.activate = (ctx) => {
         { label: 'No skills', description: 'just the instructions, context cache and fusion', value: 'none' }], { title: 'Fuseway: which skills?' });
       if (pick) await cli(['init', folder(), '--skills', pick.value]);
     }));
+  refreshStatus();
   startupCheck(ctx);
 };

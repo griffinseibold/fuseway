@@ -139,20 +139,11 @@
     "configuration": {
       "title": "Fuseway",
       "properties": {
-        "fuseway.routing": {
-          "type": "string",
-          "enum": [
-            "auto",
-            "roles",
-            "local-first"
-          ],
-          "default": "auto",
-          "enumDescriptions": [
-            "roles until a local model is set up with Fuseway: Set Up Local Model, then local-first",
-            "Each role picks Claude or Codex and its model. No local model, no paid routing calls.",
-            "The local model takes what it can; Claude Haiku double-checks; frontier work goes to Claude or Codex by headroom."
-          ],
-          "description": "How @fuseway picks a backend. Every mode gives each request a role, whose instructions and read-only setting apply."
+        "fuseway.useLocalModel": {
+          "type": "boolean",
+          "default": true,
+          "order": 0,
+          "markdownDescription": "Send each request to your local model first when one is set up, and to Claude Code or Codex only when it needs them. Off: every request goes to Claude Code or Codex by role. Without a local model this does nothing. Set one up with **Fuseway: Set Up Local Model**, or toggle this from the Fuseway item in the status bar."
         },
         "fuseway.allowEdits": {
           "type": "boolean",
@@ -162,22 +153,36 @@
         "fuseway.claudeModel": {
           "type": "string",
           "enum": [
+            "",
             "sonnet",
             "opus",
             "haiku"
           ],
-          "default": "sonnet",
-          "description": "Claude model in local-first mode. In roles mode each role picks its own (roles.json; a repo can change it in .agents/routing.json)."
+          "enumDescriptions": [
+            "Each role picks (Opus plans, Haiku explains, Sonnet builds); Sonnet when routing local-first",
+            "Always Sonnet",
+            "Always Opus",
+            "Always Haiku"
+          ],
+          "default": "",
+          "description": "Claude model for every request. Empty: each role picks its own."
         },
         "fuseway.codexEffort": {
           "type": "string",
           "enum": [
+            "",
             "low",
             "medium",
             "high"
           ],
-          "default": "medium",
-          "description": "Codex reasoning effort in local-first mode. In roles mode each role picks its own."
+          "enumDescriptions": [
+            "Each role picks (high to debug and review); medium when routing local-first",
+            "Always low",
+            "Always medium",
+            "Always high"
+          ],
+          "default": "",
+          "description": "Codex reasoning effort for every request. Empty: each role picks its own."
         },
         "fuseway.frontier": {
           "type": "string",
@@ -188,7 +193,7 @@
             "grok"
           ],
           "default": "balance",
-          "description": "balance: in roles mode, use each role's preferred provider; in local-first mode, send frontier work to whichever subscription has more room left after its reserve, counting its 5-hour and weekly windows. Either way a provider out of room hands over to the other. claude or codex: always prefer that one. grok explicitly selects Grok Build; its quota is not part of automatic balancing."
+          "markdownDescription": "Which subscription gets the work. **balance** (default): each role's preferred one, handing over to the other when it is out of room (counting its 5-hour and weekly windows, after the reserve). **claude** or **codex**: always prefer that one. **grok**: send work to Grok Build, whose quota Fuseway cannot see."
         },
         "fuseway.claudeReserve": {
           "type": "number",
@@ -228,6 +233,21 @@
       }
     },
     "commands": [
+      {
+        "command": "fuseway.menu",
+        "title": "Show Menu",
+        "category": "Fuseway"
+      },
+      {
+        "command": "fuseway.connect",
+        "title": "Connect Claude or Codex",
+        "category": "Fuseway"
+      },
+      {
+        "command": "fuseway.toggleLocalModel",
+        "title": "Turn Local Model On or Off",
+        "category": "Fuseway"
+      },
       {
         "command": "fuseway.checkSetup",
         "title": "Check Setup",

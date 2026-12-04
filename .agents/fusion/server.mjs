@@ -128,7 +128,7 @@ const WRITE_PROP = { type: 'boolean', description: 'Let this backend edit files 
 const TOOLS = [
   {
     name: 'ask_local',
-    description: 'Free. Ask the local Qwen model on the homelab GPU. It cannot read files, so put everything it needs in the prompt. ' +
+    description: 'Free. Ask the local model set up by `fuseway model`, on this machine or your own server. It cannot read files, so put everything it needs in the prompt. ' +
       'Use for drafts, summaries, boilerplate, log triage and other cheap work before escalating.',
     inputSchema: { type: 'object', required: ['prompt'], properties: {
       prompt: { type: 'string' }, system: { type: 'string', description: 'Optional system prompt.' } } },

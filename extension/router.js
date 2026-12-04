@@ -19,11 +19,20 @@ const LIMIT_ERROR = /usage limit|rate limit|limit reached|quota|\b429\b/i;
 const LABELS = { local: 'Local model', claude: 'Claude', codex: 'Codex', grok: 'Grok' };
 const readJson = (p, fallback) => { try { return JSON.parse(fs.readFileSync(p, 'utf8')); } catch { return fallback; } };
 const { which, command } = require('./which');
-const CLAUDE = process.env.CLAUDE_BIN || which('claude');
-const GROK = process.env.GROK_BIN || which('grok');
-const CODEX = process.env.CODEX_BIN || which('codex', ['/usr/lib/chatgpt/resources/codex']);
-// which() returns the bare name when nothing is found, so a real path means the CLI is there.
-const installed = () => ({ claude: path.isAbsolute(CLAUDE) && fs.existsSync(CLAUDE), codex: path.isAbsolute(CODEX) && fs.existsSync(CODEX) });
+// Looked up on each use until found, then remembered, so a CLI installed after VS Code started (Fuseway: Connect)
+// works without a reload. which() returns the bare name when nothing is found, so a real path means it's there.
+const found = {};
+const cli = (name, env, fallbacks = []) => () => {
+  if (process.env[env]) return process.env[env];
+  if (found[name] && fs.existsSync(found[name])) return found[name];
+  const p = which(name, fallbacks);
+  if (path.isAbsolute(p)) found[name] = p;
+  return p;
+};
+const CLAUDE = cli('claude', 'CLAUDE_BIN');
+const GROK = cli('grok', 'GROK_BIN');
+const CODEX = cli('codex', 'CODEX_BIN', ['/usr/lib/chatgpt/resources/codex']);
+const installed = () => ({ claude: path.isAbsolute(CLAUDE()) && fs.existsSync(CLAUDE()), codex: path.isAbsolute(CODEX()) && fs.existsSync(CODEX()) });
 
 class BackendError extends Error {
   constructor(message, limited) { super(message); this.limited = limited; }
@@ -203,7 +212,7 @@ async function askHaiku(input, hint, signal) {
   const cwd = path.join(os.tmpdir(), 'fuseway-router');
   fs.mkdirSync(cwd, { recursive: true });
   const prompt = hint ? `${input}\n\n(A routing rule that might apply: ${hint})` : input;
-  const { out } = await spawnCli(CLAUDE, ['-p', prompt, '--model', 'haiku', '--system-prompt', HAIKU_SYSTEM, '--tools', '',
+  const { out } = await spawnCli(CLAUDE(), ['-p', prompt, '--model', 'haiku', '--system-prompt', HAIKU_SYSTEM, '--tools', '',
     '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}', '--no-session-persistence', '--disable-slash-commands',
     '--output-format', 'stream-json', '--verbose'], { cwd, signal });
   const s = out.split('\n').filter(Boolean).map(safeJson).reduce(claudeEvent, claudeState());
@@ -380,7 +389,7 @@ function describeTool(name, input = {}) {
   return name;
 }
 
-const claudeState = () => ({ models: [], text: '', sessionId: null, inTok: 0, outTok: 0, costUsd: 0, error: null, limits: null, progress: [] });
+const claudeState = () => ({ models: [], text: '', sessionId: null, inTok: 0, outTok: 0, costUsd: 0, error: null, limits: null, progress: [], denied: [] });
 function claudeEvent(s, e) {
   for (const model of [e.model, e.message?.model, ...Object.keys(e.modelUsage || {})]) recordModel(s, model);
   if (e.type === 'system' && e.session_id) s.sessionId = e.session_id;
@@ -394,6 +403,8 @@ function claudeEvent(s, e) {
     s.outTok = u.output_tokens || 0;
     s.costUsd = e.total_cost_usd || 0;
     if (e.is_error) s.error = e.result || e.subtype || 'error';
+    // Commands Claude wanted to run but wasn't allowed to, so the reply can say what to allow.
+    s.denied = [...new Set((e.permission_denials || []).map((d) => d.tool_input?.command || d.tool_name).filter(Boolean))];
   }
   return s;
 }
@@ -462,12 +473,25 @@ async function run(backend, opts) {
   }
 }
 
+// Headless Claude can't ask before running a command, so anything not pre-approved is refused. Roles that edit
+// get the usual test, build and lint commands, so they can prove their change works (Codex's workspace-write sandbox
+// allows these already); every role may read git state. A compound command is checked part by part, so
+// `npm test && curl …` is still refused. The user's own .claude/settings.json permissions apply on top of these.
+const READ_COMMANDS = ['git status', 'git diff', 'git log', 'git show', 'git blame', 'git branch', 'git rev-parse', 'git ls-files'];
+const VERIFY_COMMANDS = ['npm test', 'npm run test', 'npm run lint', 'npm run build', 'npm run typecheck', 'npm run check',
+  'pnpm test', 'pnpm run test', 'pnpm run lint', 'pnpm run build', 'yarn test', 'yarn lint', 'yarn build', 'bun test',
+  'node --test', 'npx tsc', 'npx vitest', 'npx jest', 'npx eslint', 'tsc', 'eslint',
+  'pytest', 'python -m pytest', 'python3 -m pytest', 'uv run pytest', 'ruff check', 'mypy',
+  'go test', 'go build', 'go vet', 'cargo test', 'cargo check', 'cargo build', 'cargo clippy',
+  'dotnet test', 'dotnet build', 'mvn test', 'mvn -q test', 'gradle test', './gradlew test', 'make test', 'make check', 'make lint'];
+const claudeAllowed = (allowEdits) => [...READ_COMMANDS, ...(allowEdits ? VERIFY_COMMANDS : [])].map((c) => `Bash(${c}:*)`);
+
 async function runClaude({ prompt, cwd, sessionId, allowEdits, claudeModel = 'sonnet', addDirs = [], onProgress, signal }) {
   const s = claudeState();
   const args = ['-p', prompt, '--output-format', 'stream-json', '--verbose', '--model', claudeModel,
-    '--permission-mode', allowEdits ? 'acceptEdits' : 'plan', '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
+    '--permission-mode', allowEdits ? 'acceptEdits' : 'plan', '--allowedTools', ...claudeAllowed(allowEdits), '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
     ...(sessionId ? ['--resume', sessionId] : []), ...addDirs.flatMap((d) => ['--add-dir', d])];
-  const { code, err } = await spawnCli(CLAUDE, args, { cwd, signal, onLine: (e) => {
+  const { code, err } = await spawnCli(CLAUDE(), args, { cwd, signal, onLine: (e) => {
     const before = s.progress.length;
     claudeEvent(s, e);
     for (const p of s.progress.slice(before)) onProgress?.(p);
@@ -475,7 +499,7 @@ async function runClaude({ prompt, cwd, sessionId, allowEdits, claudeModel = 'so
   if (s.limits) { fs.mkdirSync(STATE, { recursive: true }); fs.writeFileSync(CLAUDE_LIMITS, JSON.stringify(s.limits)); }
   const error = s.error || (code !== 0 && !s.text ? err.slice(-500) || `exited ${code}` : null);
   if (error) throw Object.assign(new BackendError(`Claude: ${error}`, LIMIT_ERROR.test(error) || !!s.limits?.blocked), { result: { model: modelName(s), inTok: s.inTok, outTok: s.outTok } });
-  return { text: s.text, sessionId: s.sessionId, model: modelName(s), requestedModel: claudeModel, inTok: s.inTok, outTok: s.outTok, costUsd: s.costUsd };
+  return { text: s.text, sessionId: s.sessionId, model: modelName(s), requestedModel: claudeModel, inTok: s.inTok, outTok: s.outTok, costUsd: s.costUsd, denied: s.denied };
 }
 
 async function runCodex(backend, { prompt, cwd, sessionId, allowEdits, codexEffort = 'medium', codexModel, localModel, localEffort, onProgress, signal }) {
@@ -486,7 +510,7 @@ async function runCodex(backend, { prompt, cwd, sessionId, allowEdits, codexEffo
   const args = ['exec', ...(local ? ['--profile', 'local', ...(localEffort ? ['-c', `model_reasoning_effort="${localEffort}"`] : [])] : ['-c', `model_reasoning_effort="${codexEffort}"`]),
     ...((local ? localModel : codexModel) ? ['--model', local ? localModel : codexModel] : []), '--json', '--skip-git-repo-check', '--sandbox', allowEdits ? 'workspace-write' : 'read-only',
     ...(sessionId ? ['resume', sessionId] : []), prompt];
-  const { code, err } = await spawnCli(CODEX, args, { cwd, signal, onLine: (e) => {
+  const { code, err } = await spawnCli(CODEX(), args, { cwd, signal, onLine: (e) => {
     const before = s.progress.length;
     codexEvent(s, e);
     for (const p of s.progress.slice(before)) onProgress?.(p);
@@ -494,7 +518,7 @@ async function runCodex(backend, { prompt, cwd, sessionId, allowEdits, codexEffo
   const error = s.error || (code !== 0 ? err.split('\n').filter((l) => !/models_manager/.test(l)).join('\n').slice(-500) || `exited ${code}` : null);
   if (error) {
     const offline = local && /connect|refused|unreachable|error sending request/i.test(error);
-    throw Object.assign(new BackendError(offline ? `Local model offline at ${local.url}. Start it (homelab: ./scripts/lab-mode.py llm --wait) or rerun without /local.` : `${LABELS[backend]}: ${error}`, LIMIT_ERROR.test(error)), { result: { model: modelName(s), inTok: s.inTok, outTok: s.outTok } });
+    throw Object.assign(new BackendError(offline ? `Local model offline at ${local.url}. Start your model server, or turn off fuseway.useLocalModel (Fuseway in the status bar).` : `${LABELS[backend]}: ${error}`, LIMIT_ERROR.test(error)), { result: { model: modelName(s), inTok: s.inTok, outTok: s.outTok } });
   }
   const info = sessionInfo(s.sessionId, cwd);
   if (!s.models.length) for (const model of info.models) recordModel(s, model);
@@ -532,7 +556,7 @@ async function runGrok({ prompt, cwd, sessionId, allowEdits, grokModel, onProgre
     ...(grokModel ? ['--model', grokModel] : []), ...(sessionId ? ['--resume', sessionId] : [])];
   let result;
   try {
-    result = await spawnCli(GROK, args, { cwd, signal, onLine: (e) => {
+    result = await spawnCli(GROK(), args, { cwd, signal, onLine: (e) => {
       const before = s.progress.length;
       grokEvent(s, e);
       for (const progress of s.progress.slice(before)) onProgress?.(progress);
@@ -679,4 +703,4 @@ function usageMarkdown(hours = 5, now = Date.now()) {
 
 const localConfig = () => readJson(LOCAL_CONFIG, null);
 
-module.exports = { installed, keywordRe, failureReason, displayModel, unfinished, loadSkills, matchSkill, skillNote, attachmentNote, attachmentDirs, grokState, grokEvent, isContinuation, localExecution, routingSnapshot, versionMarkdown, statusMarkdown, sessionModels, localConfig, LABELS, DEFAULT_RULES, loadRules, applyRules, keywordHit, matcherPrompt, classify, classifyWith, freeShadows, offline, pickFrontier, readLimits, run, plan, usageMarkdown, sessionInfo, claudeEvent, claudeState, codexEvent, codexState, claudeWindow, codexWindow, askQwen, askHaiku, BackendError };
+module.exports = { installed, headroom, keywordRe, failureReason, displayModel, unfinished, loadSkills, matchSkill, skillNote, attachmentNote, attachmentDirs, grokState, grokEvent, isContinuation, localExecution, routingSnapshot, versionMarkdown, statusMarkdown, sessionModels, localConfig, LABELS, DEFAULT_RULES, loadRules, applyRules, keywordHit, matcherPrompt, classify, classifyWith, freeShadows, offline, pickFrontier, readLimits, run, plan, usageMarkdown, sessionInfo, claudeEvent, claudeState, codexEvent, codexState, claudeWindow, codexWindow, askQwen, askHaiku, BackendError };

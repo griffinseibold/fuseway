@@ -6,6 +6,7 @@
 //   fuseway model --install [--yes] [--dry-run]           use a running server, or download and start the recommended one
 //   fuseway extension                    build and install the @fuseway VS Code chat participant
 //   fuseway setup                        one-time machine setup: PATH, local model, extension, then doctor
+//   fuseway connect [claude] [codex]     install the Claude Code or Codex CLI if missing, then sign in
 //   fuseway company init|status|run <mission.json>|challenge <mission.json>|stop <run-id>
 //   fuseway doctor [--json]              check the CLIs, their sign-ins and the local model
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -162,7 +163,7 @@ function init(args) {
 // ---------- model ----------
 
 const CANDIDATES = [
-  ['homelab', 'http://llm.localhost:8080/v1'],
+  ['llm.localhost', 'http://llm.localhost:8080/v1'],
   ['llama-server', 'http://localhost:8080/v1'],
   ['Ollama', 'http://localhost:11434/v1'],
   ['LM Studio', 'http://localhost:1234/v1'],
@@ -369,8 +370,10 @@ function writeCodexProfile(local) {
 }
 
 function writeVsCodeModel(local) {
+  const appData = process.env.APPDATA || join(homedir(), 'AppData', 'Roaming');
   const dirs = [join(homedir(), '.config/Code/User'), join(homedir(), '.config/Code - Insiders/User'),
-    join(homedir(), 'Library/Application Support/Code/User'), join(homedir(), 'Library/Application Support/Code - Insiders/User')];
+    join(homedir(), 'Library/Application Support/Code/User'), join(homedir(), 'Library/Application Support/Code - Insiders/User'),
+    ...(platform() === 'win32' ? [join(appData, 'Code', 'User'), join(appData, 'Code - Insiders', 'User')] : [])];
   const found = dirs.filter(existsSync);
   if (!found.length) return console.log('  vscode     skipped (no VS Code user folder found)');
   for (const dir of found) {
@@ -452,6 +455,55 @@ const quiet = (bin, args) => {
   return { ok: r.status === 0, out: `${r.stdout || ''}${r.stderr || ''}` };
 };
 
+// Whether each agent CLI is signed in, from its own status command.
+function claudeStatus(bin) {
+  try { return JSON.parse(quiet(bin, ['auth', 'status']).out); } catch { return {}; }
+}
+function codexStatus(bin) {
+  const s = quiet(bin, ['login', 'status']);
+  // Codex can print warnings first; the status is the line that mentions logging in.
+  const line = s.out.split('\n').find((l) => /logged in|not logged/i.test(l)) || 'not signed in';
+  return { ok: s.ok && /^\s*logged in/i.test(line), line: line.trim() };
+}
+const AGENTS = {
+  claude: { label: 'Claude Code', pkg: '@anthropic-ai/claude-code', login: ['auth', 'login'], signedIn: (bin) => !!claudeStatus(bin).loggedIn,
+    docs: 'https://docs.anthropic.com/en/docs/claude-code/setup' },
+  codex: { label: 'Codex', pkg: '@openai/codex', login: ['login'], signedIn: (bin) => codexStatus(bin).ok, docs: 'https://github.com/openai/codex' },
+};
+const agentBin = (name) => which(name) || (name === 'codex' && existsSync(CODEX_BUNDLED) ? CODEX_BUNDLED : null);
+
+// Installs each named CLI with npm when it's missing, then signs in, one step at a time so each prompt gets the
+// keyboard. The extension runs this in a terminal (Fuseway: Connect Claude or Codex).
+async function connect(args) {
+  const names = args.positional.length ? args.positional : ['claude', 'codex'];
+  for (const name of names) {
+    const a = AGENTS[name];
+    if (!a) throw new Error(`unknown CLI "${name}": use claude or codex`);
+    console.log(`\n== ${a.label}`);
+    let bin = agentBin(name);
+    if (!bin) {
+      const npm = which('npm');
+      if (!npm) { console.log(`  Needs Node.js, which brings npm: install it from https://nodejs.org, then run this again.\n  Other ways to install: ${a.docs}`); continue; }
+      console.log(`  Installing: npm install -g ${a.pkg}`);
+      const [file, argv, opts] = viaShell(npm, ['install', '-g', a.pkg]);
+      if (spawnSync(file, argv, { ...opts, stdio: 'inherit' }).status !== 0) {
+        console.log(`  npm couldn't install it. If it said EACCES, npm can't write to its global folder:\n  https://docs.npmjs.com/resolving-eacces-permissions-errors-when-installing-packages-globally\n  Other ways to install: ${a.docs}`);
+        continue;
+      }
+      bin = agentBin(name);
+      if (!bin) { console.log("  Installed, but it isn't on this terminal's PATH yet. Open a new terminal and run it again."); continue; }
+    }
+    if (a.signedIn(bin)) { console.log('  Already signed in.'); continue; }
+    console.log(`  Signing in: ${name} ${a.login.join(' ')} (use the account with your ${name === 'claude' ? 'Claude' : 'ChatGPT'} plan)`);
+    const [file, argv, opts] = viaShell(bin, a.login);
+    spawnSync(file, argv, { ...opts, stdio: 'inherit' });
+    console.log(a.signedIn(bin) ? '  Signed in.' : '  Not signed in yet. Run this again to retry.');
+  }
+  console.log('');
+  await doctor({ flags: {} });
+  console.log('\nYou can close this terminal and ask @fuseway in the chat.');
+}
+
 async function checks() {
   const out = [];
   // run: a command that fixes it, for `setup` and the extension's Set Up button (null when it needs a person).
@@ -462,8 +514,7 @@ async function checks() {
   if (!claude) add('Claude Code CLI', false, 'not installed', npm ? 'npm install -g @anthropic-ai/claude-code, then claude auth login' : 'install Node.js (it brings npm), then npm install -g @anthropic-ai/claude-code',
     npm ? 'npm install -g @anthropic-ai/claude-code && claude auth login' : null);
   else {
-    let status = {};
-    try { status = JSON.parse(quiet(claude, ['auth', 'status']).out); } catch {}
+    const status = claudeStatus(claude);
     add('Claude Code CLI', !!status.loggedIn, status.loggedIn ? `signed in (${status.authMethod})` : 'not signed in', 'claude auth login', `"${claude}" auth login`);
   }
 
@@ -471,10 +522,8 @@ async function checks() {
   if (!codex) add('Codex CLI', false, 'not installed', npm ? 'npm install -g @openai/codex, then codex login' : 'install Node.js (it brings npm), then npm install -g @openai/codex',
     npm ? 'npm install -g @openai/codex && codex login' : null);
   else {
-    const s = quiet(codex, ['login', 'status']);
-    // Codex can print warnings first; the status is the line that mentions logging in.
-    const line = s.out.split('\n').find((l) => /logged in|not logged/i.test(l)) || 'not signed in';
-    add('Codex CLI', s.ok && /^\s*logged in/i.test(line), line.trim(), 'codex login', `"${codex}" login`);
+    const s = codexStatus(codex);
+    add('Codex CLI', s.ok, s.line, 'codex login', `"${codex}" login`);
   }
 
   const local = existsSync(LOCAL_CONFIG) ? JSON.parse(read(LOCAL_CONFIG)) : null;
@@ -483,7 +532,7 @@ async function checks() {
   else {
     const models = await listModels(local.url);
     add('Local model', !!models && local.toolCalling, models ? `${local.model} at ${local.url}${local.toolCalling ? '' : ', but tool calls failed'}` : `offline at ${local.url}`,
-      models ? 'serve it with tool calling on (llama-server needs --jinja), then fuseway model' : 'start your model server (homelab: ./scripts/lab-mode.py llm --wait), or fuseway model --install');
+      models ? 'serve it with tool calling on (llama-server needs --jinja), then fuseway model' : 'start your model server, or run fuseway model --install. To stop using it, turn off fuseway.useLocalModel');
   }
   const profile = join(homedir(), '.codex', 'local.config.toml');
   add('Codex local profile', existsSync(profile), existsSync(profile) ? profile : 'missing: @fuseway runs local work through it', 'fuseway model', local ? 'fuseway model' : null, !local);
@@ -558,7 +607,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
       process.removeListener('SIGTERM', terminate);
     }
   };
-  const commands = { init, model, extension, setup, doctor, company };
+  const commands = { init, model, extension, setup, doctor, company, connect };
   if (!commands[cmd]) {
     console.log(read(fileURLToPath(import.meta.url)).split('\n').slice(1).filter((l, i, a) => a.slice(0, i + 1).every((x) => x.startsWith('//'))).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
     process.exit(cmd ? 2 : 0);

@@ -82,7 +82,7 @@ function roleOptions(role, backend, settings, { models = true } = {}) {
   return out;
 }
 
-// auto: local-first once `fuseway model` has configured a local model, otherwise roles.
-const routingMode = (setting = 'auto', localConfigured = false) => (setting === 'auto' ? (localConfigured ? 'local-first' : 'roles') : setting);
+// local-first when a local model is set up (`fuseway model`) and fuseway.useLocalModel is on, otherwise roles.
+const routingMode = (useLocalModel = true, localConfigured = false) => (useLocalModel && localConfigured ? 'local-first' : 'roles');
 
 module.exports = { loadRoles, pickRole, roleNote, pickBackend, roleOptions, routingMode, defaultRole };

@@ -78,10 +78,10 @@ test('a repo changes a role field by field or adds one', () => {
   assert.equal(R.defaultRole(roles).id, 'build');
 });
 
-test('auto mode is roles until a local model is configured', () => {
-  assert.equal(R.routingMode('auto', false), 'roles');
-  assert.equal(R.routingMode('auto', true), 'local-first');
-  assert.equal(R.routingMode('roles', true), 'roles');
+test('local-first only with a local model set up and useLocalModel on', () => {
+  assert.equal(R.routingMode(true, false), 'roles');
+  assert.equal(R.routingMode(true, true), 'local-first');
+  assert.equal(R.routingMode(false, true), 'roles');
 });
 
 // The real chat handler with a fake vscode, no local model configured, and both CLIs installed.
