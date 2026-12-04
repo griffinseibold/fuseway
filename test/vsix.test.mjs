@@ -47,5 +47,11 @@ test('the VSIX manifest has the listing assets and metadata vsce would write', (
   assert.match(readme, /\]\(https:\/\/github\.com\/griffinseibold\/fuseway\/blob\/HEAD\/extension\/roles\.json\)/);
   assert.doesNotMatch(readme, /\]\((?!https?:|#)[^)]+\)/);
   // The router's helper ships next to it.
-  for (const f of ['which.js', 'status.js', 'roles.js', 'learner.js']) assert.ok(files.has(`extension/${f}`), f);
+  // Every module a packaged file requires is packaged too.
+  for (const [name, bytes] of files) {
+    if (!/^extension\/[\w-]+\.js$/.test(name)) continue;
+    for (const [, dep, ext] of bytes.toString().matchAll(/require\('\.\/([\w-]+)(\.\w+)?'\)/g)) {
+      assert.ok(files.has(`extension/${dep}${ext || '.js'}`), `${name} requires ./${dep}${ext || ''}, which is not packaged`);
+    }
+  }
 });
