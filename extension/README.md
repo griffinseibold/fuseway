@@ -1,114 +1,129 @@
 # Fuseway
 
-`@fuseway` in VS Code's chat gives every request a role and sends it to the Claude or OpenAI model that role suits. It runs through the Claude Code and Codex CLIs, signed in to your subscriptions, so installing the extension and signing in to one of them is all the setup it needs.
+**Use your Claude and ChatGPT plans as one coding team in VS Code chat.**
 
-## Roles
-| Role | Picked for | Does | Model |
+Type `@fuseway`. Each request gets a role and the model that suits it, and goes to whichever subscription has room left. It runs the official Claude Code and Codex CLIs signed in to your own plans: no API keys, no GitHub account, no local model needed.
+
+<img src="https://raw.githubusercontent.com/griffinseibold/fuseway/main/docs/media/builder-reply.png" width="282" alt="@fuseway asked to fix add() and run npm test: the Builder on Claude Sonnet edits the file, runs the tests, and the footer names the role, model, tokens and how much of each subscription is left">
+
+## Why
+
+- **The right model for the job.** "Plan the migration" goes to a read-only **Planner** on Claude Opus. "This test is failing" goes to a **Debugger** on Codex at high effort. "What does this function do?" goes to a read-only **Explainer** on Claude Haiku. Picking the role is free: it comes from your wording or a `/command`, with no model call.
+- **Both subscriptions, without the juggling.** When the provider a role prefers is out of room, or missing, the other one takes over. 20% of Claude's windows stays free for your own Claude Code sessions.
+- **You see every decision.** Each reply ends with the role, why it was picked, the model that actually answered and the tokens it used. The status bar shows what's left of each plan. No telemetry.
+
+One plan is enough to start. A local model is optional.
+
+## Get started
+
+1. **Install Fuseway.**
+2. **Connect your plan.** If neither Claude Code nor Codex is signed in, Fuseway asks which plans you have, then a terminal installs the CLI and signs you in. Run **Fuseway: Connect Claude or Codex** any time.
+3. **Ask.** Open the chat and type `@fuseway` and your request:
+   ```
+   @fuseway /plan add rate limiting to the API
+   @fuseway go ahead
+   @fuseway why does test/parser.test.js fail on Windows paths?
+   ```
+
+<img src="https://raw.githubusercontent.com/griffinseibold/fuseway/main/docs/media/connect.png" width="282" alt="With nothing connected, @fuseway explains and offers a Connect Claude or Codex button">
+
+**Requirements**
+- VS Code 1.100 or newer (tested on 1.146).
+- A Claude Pro or Max plan, or a ChatGPT plan that includes Codex, or both. Fuseway installs the [Claude Code](https://docs.anthropic.com/en/docs/claude-code/setup) or [Codex](https://github.com/openai/codex) CLI with npm, which comes with [Node.js](https://nodejs.org).
+- No GitHub account. VS Code needs a chat model for every request, so Fuseway adds one, **Fuseway**, backed by your Claude or Codex sign-in. With no Copilot sign-in it's selected for you.
+
+## How it works
+
+### Roles
+
+| Role | Picked when you… | What it does | Model (fallback) |
 |---|---|---|---|
-| Planner `/plan` | plan, design, architecture, approach, trade-offs | Reads, then writes a plan to approve. Read-only. | Claude Opus (Codex high) |
-| Debugger `/debug` | bugs, errors, failing tests, crashes | Reproduces, finds the root cause, makes the smallest fix, tests it | Codex high (Claude Sonnet) |
-| Reviewer `/review` | review, critique, audit, second opinion | Reports real problems, most severe first. Read-only. | Codex high (Claude Sonnet) |
-| Explainer `/explain` | questions that don't ask for a change | Answers from the code, naming files. Read-only. | Claude Haiku (Codex low) |
-| Builder `/build` | everything else | Makes the smallest change, then runs something to prove it | Claude Sonnet (Codex medium) |
+| **Planner** `/plan` | ask to plan, design, weigh trade-offs | Reads the code, then writes a plan for you to approve. **Read-only.** | Claude Opus (Codex high) |
+| **Debugger** `/debug` | mention a bug, error, failing test, crash | Reproduces the problem, finds the cause, makes the smallest fix, runs a test | Codex high (Claude Sonnet) |
+| **Reviewer** `/review` | ask for a review, audit, second opinion | Reports real problems, most severe first. **Read-only.** | Codex high (Claude Sonnet) |
+| **Explainer** `/explain` | ask a question without asking for a change | Answers from the code and names the files. **Read-only.** | Claude Haiku (Codex low) |
+| **Builder** `/build` | ask for anything else | Makes the smallest change, then runs something to prove it works | Claude Sonnet (Codex medium) |
 
-The model in brackets is used when the first provider's CLI isn't installed or its subscription is out of room. Picking a role costs nothing: it's a `/role` command, else the earliest matching phrase, else a question with no edit verb, else Builder. A short follow-up ("make it shorter") keeps the role and resumes the same session; "go ahead" after a plan or review hands that session to the Builder. Each reply's footer shows the role and why it was picked. The full instructions are in [roles.json](roles.json).
+A short follow-up ("make it shorter") keeps the role and resumes the same agent session. "Go ahead" after a plan or review hands that session to the Builder. A repo can change any role, or add its own, in `.agents/routing.json` (see [the guide](https://github.com/griffinseibold/fuseway/blob/main/extension/GUIDE.md)).
 
-**Per repo**, `.agents/routing.json` can change any role field by field, or add a role, with `roles`:
-```json
-{ "roles": [
-  { "id": "plan", "claudeModel": "sonnet" },
-  { "id": "docs", "name": "Writer", "phrases": ["readme", "changelog"], "prefer": "claude", "claudeModel": "haiku",
-    "instructions": "Write short, plain docs that match the project's existing style." }
-] }
-```
-Fields: `name`, `instructions`, `phrases`, `starts` and `unless`, `edits` (false runs read-only), `prefer` (`claude`, `codex` or `balance`), `claudeModel`, `codexEffort`, `codexModel`.
+Builder and Debugger on Claude may run common test, build and lint commands (`npm test`, `pytest`, `go test`, `cargo test` and the like) and read git state. Anything else they wanted to run is named in the reply, so you can allow it in `.claude/settings.json` or hand the request to Codex with `/codex`.
 
-## Routing modes
-`fuseway.routing` picks how a backend is chosen; the role's instructions and read-only setting apply in every mode.
-- **`roles`:** the role picks Claude or Codex and its model, as above. No local model, no routing calls, no background learner.
-- **`local-first`:** a local model takes what it can, as described below. The role still sets the instructions; models come from `fuseway.claudeModel` and `fuseway.codexEffort`.
-- **`auto`** (default): `roles` until **Fuseway: Set Up Local Model** has configured a local model, then `local-first`.
+### Subscription headroom
 
-## Local-first mode
-Once a local model is set up, `@fuseway` routes work between it, Claude Code, and Codex. Grok Build is available by explicit selection:
+Claude Code and Codex report how much of their 5-hour and weekly windows you've used, and Fuseway reads those numbers. The status bar shows what's left; click it for the menu.
 
-1. Deterministic rules decide first (see below).
-2. Otherwise, your local model classifies it without subscription usage. Simple work stays local.
-3. When it says the request needs a frontier model, Claude Haiku double-checks (about 1K tokens of your Claude subscription).
-4. Frontier work goes to Claude Code or Codex, whichever subscription has more of its 5-hour window left. If one hits its limit mid-request, the other takes over.
+<img src="https://raw.githubusercontent.com/griffinseibold/fuseway/main/docs/media/status-bar.png" width="290" alt="Status bar: Claude 70% · Codex 100%">
 
-Repository work runs through an agent CLI that reads and edits the workspace. A first-turn arithmetic question or an explicit text transformation such as "Rewrite this text: ..." can use the local chat endpoint directly, with no repository context or tools. Attachments or conversation history keep the agent path.
+If the provider a role prefers is missing, inside its reserve, or returns a usage-limit error, the request goes to the other one. `/usage` shows both windows and recent calls. Set `fuseway.frontier` to `claude` or `codex` to always prefer one.
 
-Each reply shows the actual model IDs reported by the backend, the observed reasoning effort when available, direct or agent execution, tokens, and routing reason. If model identity is unavailable, it says `unknown` and shows the requested model separately. Claude can report several models in one call. `/usage` and `/stats` group calls by model and execution mode.
+### Optional: a local model first
 
-### Rules
-**Structural rules** look at the conversation, not the words, and decide on their own:
+Run **Fuseway: Set Up Local Model**. It finds a server you already run (Ollama, LM Studio, llama.cpp, vLLM), or recommends a model for your GPU and downloads and starts it in Docker, asking before each step. From then on, easy requests stay on your machine for free:
 
-| Rule | Goes to |
-|---|---|
-| A recognizable continuation, such as "make it shorter", at most 300 characters after a frontier turn, with no attachments | The same backend after size and path checks |
-| "That didn't work" after 2 local turns in a row | Frontier |
-| Prompt plus attached files over half the local model's context | Frontier |
-| An attached file under a path in `frontierPaths` | Frontier |
-| More than 2 attached files | Frontier |
-| A local run that fails or comes back empty | Retried on frontier |
+1. Big attachments, paths you've pinned, and two failed local tries go straight to Claude or Codex.
+2. Your local model matches the request against 79 kinds of work: 46 that need a frontier model (security, migrations, concurrency, infrastructure…) and 33 it can handle (docs, formatting, small helpers…).
+3. Anything close to a risky kind gets a second opinion from Claude Haiku (about 1K tokens).
+4. Simple work stays local; the rest goes to Claude Code or Codex, whichever has more room left.
 
-**The rule catalog** ([rules.json](rules.json)) has 79 kinds of work: 46 that need a frontier model (security, data, architecture, hard debugging, infrastructure, money, time zones, legal and more) and 33 the local model can do (docs, formatting, conversions, small helpers, sample data, styling, translations and more). For each request, the local model reads the whole catalog and reports which rules the request is related to, even loosely:
+Turn it off or on any time from the status bar menu, or with the `fuseway.useLocalModel` setting. `/local`, `/claude` and `/codex` force a backend for one request.
 
-- **A strong frontier match** goes frontier.
-- **A frontier keyword or a weak frontier match** goes to Haiku with that rule as a hint. A request that mentions passwords, migrations, production and so on never goes local on the local model's word alone.
-- **A strong local match or a local keyword** stays local.
-- **No match:** the local model's own call decides, and Haiku checks it when that call is frontier.
+<img src="https://raw.githubusercontent.com/griffinseibold/fuseway/main/docs/media/status-menu.png" width="604" alt="The Fuseway menu: show subscription usage, turn the local model on or off, connect Claude or Codex, check setup, settings">
 
-The catalog doesn't change between requests, so llama-server caches it. Matching takes about 4 s on the first request and about 1 s after that.
+## Also included
 
-**Per repo**, `.agents/routing.json` can:
-- `rules`: add catalog entries, `{ "id", "route": "frontier" | "local", "description", "keywords"?, "example"? }`
-- `disable`: switch off built-in rules by id
-- `frontierKeywords`, `localKeywords`: shorthand for one repo rule each
-- `frontierPaths`: globs that always go frontier
-- `maxLocalShare`, `localAttempts`, `followUpChars`, `maxLocalFiles`: change the thresholds
+- **Fuseway: Add to This Repo** writes one shared `AGENTS.md` for Claude Code, Codex and Copilot, a context cache, skills, and the `fusion` MCP server, so the agents follow the same instructions and can hand work to each other. It never overwrites your files.
+- **`/company` (experimental):** a CEO model delegates a mission to builder and reviewer agents in isolated git worktrees, and your own checks grade the result; `/company report` scores each CEO. See the [company guide](https://github.com/griffinseibold/fuseway/blob/main/company/README.md).
+- **Grok Build:** `/grok` sends a request to the official Grok Build CLI, if you have it set up.
 
-Keywords match whole words; one ending in `*` is a stem (`migrat*` matches "migration").
+## Commands and settings
 
-### It learns which router to trust
-`/stats` shows the scoreboard. The decision maker starts as the cascade above. Two other candidates are measured alongside it: **local-only** (no Haiku, so free) and **Haiku alone**. Each candidate's name includes its local model, so a new model starts with no history and has to earn its place.
+**Chat:** `/plan` `/build` `/debug` `/review` `/explain` pick a role · `/claude` `/codex` `/local` `/grok` pick a backend · `/usage` subscription windows · `/status` setup · `/stats` routing scoreboard (local model) · `/version` installed build · `/company` agent company
 
-- **Outcomes, deterministically:** an explicit success or failure phrase in your next message provides an outcome. Moving on or choosing another backend provides no outcome. A thumbs up or down overrides inferred outcomes. Old "moved on" successes no longer train the router. Execution errors and quota failover do not label task difficulty. A local answer's outcome labels what the right call was; frontier answers don't, because they can't show local would have failed.
-- **Quietly in the background:** after a turn, when nothing else is running, it replays complete saved routing inputs for other candidates, including the full prompt, prior requests, attachment metadata, context size, and resolved rules. Legacy truncated decisions are skipped. Thin candidates then receive shipped cases. Incoming requests cancel running background inference. Free routers always run. Paid ones stay within `fuseway.learning.dailyPaidTokens` (20K a day by default).
-- **Recent beats long:** results lose half their weight every 7 days. Volume earns nothing beyond 15 recent results, so a model that has done well lately beats one that has been okay for months. Paid tokens and latency count against a router.
-- **Slow to switch:** a challenger needs 15 recent results and a 3-point lead, and the decision maker changes at most once a day. The status bar says when it does. A router tied to a local model you've replaced hands over right away.
-- **Agents** are grouped by backend, observed model and effort, and execution mode. Calls appear immediately; success rates count only judged calls.
-- **Task costs** include routing and retries, local and frontier tokens, elapsed time, and escalation counts. They describe the router that actually served a task. Shadow routing decisions do not have measured task costs. Failed backends can omit token usage, so totals include reported usage only.
+**Command Palette:** Fuseway: Connect Claude or Codex · Set Up Local Model · Turn Local Model On or Off · Check Setup · Add to This Repo · Show Menu
 
-Everything stays in `~/.local/state/fuseway/learning.jsonl` on this machine. Turn it off with `fuseway.learning.enabled`.
+| Setting | Default | What it does |
+|---|---|---|
+| `fuseway.useLocalModel` | on | Use the local model first, when one is set up |
+| `fuseway.allowEdits` | on | Off makes every role read-only |
+| `fuseway.frontier` | `balance` | Always prefer `claude`, `codex` or `grok` instead |
+| `fuseway.claudeModel` | each role picks | Use one Claude model for everything |
+| `fuseway.codexEffort` | each role picks | Use one Codex effort for everything |
+| `fuseway.claudeReserve` | `0.2` | Share of Claude's windows kept for your own sessions |
+| `fuseway.codexReserve` | `0` | Same, for Codex |
 
-## Commands
-Chat: `/plan`, `/build`, `/debug`, `/review`, `/explain` pick a role. `/local`, `/claude`, `/codex`, `/grok` force a backend; `/usage` shows both subscription windows and recent calls. `/version` shows the installed extension version, packaged build commit when available, and workspace Git state. `/status` adds the configured local model and subscription usage. Both commands bypass model calls and do not claim the remote is current. `/stats` shows router evidence, model calls, and observed task costs.
-Settings: `fuseway.routing`, `fuseway.allowEdits` (off makes every role read-only), `fuseway.claudeModel`, `fuseway.codexEffort`, `fuseway.codexModel` and `fuseway.grokModel` (optional model IDs), `fuseway.frontier`.
+## FAQ
 
-Command palette: **Fuseway: Check Setup**, **Fuseway: Set Up Local Model**, **Fuseway: Add to This Repo**.
+**Does it cost extra?**
+No. Requests count against the same usage windows as your own Claude Code and Codex sessions; signed-in `claude -p` draws from your plan, per [Anthropic's support page](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan). Grok Build follows its own CLI's billing.
 
-Needs the `claude` or `codex` CLI (or both) signed in to your subscription. Local-first mode also needs a local model: **Fuseway: Set Up Local Model**, or `fuseway model`.
+**Do I need both Claude and ChatGPT?**
+No. With one, every role uses it, with the model or effort that suits the role. With both, you also get handover when one runs low.
 
-## Connect Grok Build
+**How is this different from choosing a model in Copilot Chat?**
+Copilot's picker runs models under your Copilot plan. Fuseway runs the full Claude Code and Codex agents, with their own tools and sessions, under the plans you already pay for, and picks the role and provider for each request.
 
-1. Install the [official Grok Build CLI](https://docs.x.ai/build/overview) on the machine running VS Code.
-2. Run `grok login` in a terminal, or configure `XAI_API_KEY` through Grok's supported authentication. Restart VS Code if its environment needs the new executable or variable.
-3. Use `@fuseway /grok` to send a request to Grok. Run `grok models` to list available model IDs. Set `fuseway.grokModel` to choose one; empty uses the CLI default.
+**Can it edit my files?**
+Builder and Debugger can, the way Claude Code and Codex do. Planner, Reviewer and Explainer are read-only, and `fuseway.allowEdits` off makes everything read-only. Fuseway doesn't run in Restricted Mode.
 
-Set `fuseway.frontier` to `grok` to send automatically classified frontier work to Grok. The default `balance` setting continues to choose between Claude and Codex. Grok's quota is unavailable to this adapter, so it is excluded from automatic headroom balancing. A quota error under the Grok preference retries on a balanced subscription backend. A forced `/grok` never switches backends.
+**What is the "Fuseway" model in the model picker?**
+VS Code needs a chat model for every request. Fuseway's model is backed by your Claude Code or Codex sign-in, so chat works without a GitHub account. Chosen on its own, without `@fuseway`, it answers read-only through whichever plan has room.
 
-Grok runs in the workspace, reads `AGENTS.md`, and resumes its own sessions. Fuseway passes the `workspace` sandbox when edits are enabled and `read-only` otherwise. Grok MCP calls and subagent spawning are disabled for these child runs. `GROK_BIN` overrides executable discovery.
+**Windows, macOS, remote?**
+Developed and tested on Linux; the test suite also runs on macOS and Windows. On Windows, Claude Code needs [Git for Windows](https://git-scm.com/download/win). Under Remote-SSH, WSL or Dev Containers, connect the CLIs on the remote side.
 
-Replies and reports use model IDs from Grok's terminal `modelUsage` metadata. Terminal usage totals include the input cache buckets and are counted once. Missing or incomplete usage is marked unknown. Costs are recorded only when Grok reports a complete cost. Account access and billing follow your Grok CLI authentication; Fuseway does not assume a consumer Grok subscription covers CLI or API usage.
+**Cursor, Windsurf, VSCodium?**
+`@fuseway` uses VS Code's chat participant API, which those editors may not support. The commands, such as Add to This Repo and Set Up Local Model, work anywhere.
 
-This connection uses Grok Build's [native headless protocol](https://docs.x.ai/build/cli/headless-scripting). It does not add Grok to the separate fusion MCP server.
+**Is this made by Anthropic or OpenAI?**
+No. Fuseway is an independent open-source project (MIT) and isn't affiliated with Anthropic, OpenAI or xAI.
 
-## Agent company
+## Privacy
 
-Version 0.4.0 includes the repository company CLI and modules in the VSIX. Use `@fuseway /company init`, edit `.fuseway/company.json`, then commit config, `.fuseway/example-mission.json`, `.fuseway/check-greeting.mjs` and `.gitignore`. The default local CEO delegates to a local builder and reviewer. Enable connected frontier profiles explicitly; Grok starts disabled.
+- **No telemetry.** Fuseway sends nothing to its author or to any analytics service.
+- **Your prompts and code go only to the providers whose CLIs you signed in to,** under your account and their terms, or to your own local model.
+- **Local state stays on your machine:** a usage log and limit readings in `~/.local/state/fuseway/`, the local-model config in `~/.config/fuseway/`, a routing log (local model only; `fuseway.learning.enabled` turns it off), and `.fuseway/debug/` in the workspace, which git ignores.
+- **Network access only when you ask for it:** Connect installs the CLIs with npm, and Set Up Local Model downloads model weights from Hugging Face.
 
-Run `@fuseway /company run .fuseway/example-mission.json`, then `/company status`. To compare teams, enable at least two CEO profiles, commit config and use `/company challenge .fuseway/example-mission.json`. Stop with `/company stop run-ID`. The same workflow is available through `fuseway company` or `node PATH-TO-EXTENSION/bin/fuseway.mjs company`.
+## Links
 
-Each trial reports its workspace at `.fuseway/company/worktrees/run-ID/PROFILE`, and persistent evidence lives in `.fuseway/company/runs/run-ID.json`. Review `git -C PATH diff` and `git -C PATH status`, including untracked files, then copy reviewed changes manually. Source is unchanged; automatic apply is unsupported. Owner checks run externally after protected verifier restoration. Local models can lead; a replacement needs three distinct paired mission wins and more wins than losses. CLI sandboxes are operational containment and token limits are observed stop thresholds. Init/status make no model calls. See the bundled `company/README.md` for mission JSON, budgets, cancellation, crash recovery, exact output locations and election rules.
+[Source and issues](https://github.com/griffinseibold/fuseway) · [Changelog](https://github.com/griffinseibold/fuseway/blob/main/extension/CHANGELOG.md) · [Full guide](https://github.com/griffinseibold/fuseway/blob/main/extension/GUIDE.md) · Bundled skills: pstack (MIT), addyosmani/agent-skills (MIT), cloudflare/security-audit-skill (MIT), NVIDIA SkillSpector (Apache-2.0), each with its license in `.agents/skills/`.

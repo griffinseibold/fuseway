@@ -25,17 +25,16 @@ Pick what you want to do, then follow its steps. B and C need A done first.
 
 ### A. Chat with `@fuseway` in VS Code
 **You need:**
-- VS Code 1.100 or newer
-- Node.js 22 or newer, which brings `npm` for installing the Claude and Codex CLIs
+- VS Code 1.100 or newer. No GitHub account: Fuseway adds its own chat model, backed by your Claude or Codex sign-in.
 - A Claude Pro or Max plan, a ChatGPT plan that includes Codex, or both
+- Node.js, which brings `npm`, if the Claude Code or Codex CLI isn't installed yet
 - *Optional, for free local work:* a GPU with 6 GB or more of VRAM and Docker, or a Mac with Apple silicon. Without one, everything goes to Claude or Codex.
 
 **Steps:**
-1. Download `fuseway.vsix` from the [latest release](https://github.com/griffinseibold/fuseway/releases/latest).
-2. In VS Code, open the Command Palette, run **Extensions: Install from VSIX…**, and pick the file.
-3. If neither the Claude nor the Codex CLI is signed in, a Fuseway notification appears: click **Set Up**, and a terminal installs and signs in to them. (Run **Fuseway: Check Setup** any time to see what's there.)
-4. Open the chat and type `@fuseway` followed by your request. It picks a role and a model; the footer of each reply says which.
-5. *Optional:* run **Fuseway: Set Up Local Model** to have a local model take the work it can for free. `@fuseway` switches to local-first once one is set up.
+1. Install **Fuseway** from the VS Code Marketplace (or Open VSX), or download `fuseway.vsix` from the [latest release](https://github.com/griffinseibold/fuseway/releases/latest) and run **Extensions: Install from VSIX…**.
+2. If neither Claude Code nor Codex is signed in, Fuseway asks which plans you have, and a terminal installs and signs in to the CLIs. (**Fuseway: Connect Claude or Codex** does the same any time.)
+3. Open the chat and type `@fuseway` followed by your request. It picks a role and a model; the footer of each reply says which, and the status bar shows what's left of each plan.
+4. *Optional:* run **Fuseway: Set Up Local Model** to have a local model take the work it can for free. Turn it on or off from the Fuseway status bar item.
 
 ### B. Add the shared setup to a repo
 **You need:** A done, and the repo open in VS Code.
@@ -63,7 +62,7 @@ fuseway extension
 ```
 This builds and installs a chat participant that routes each request itself. Every request gets a role from its wording, or from `/plan`, `/build`, `/debug`, `/review` or `/explain`. The role's instructions go to the agent, planners, reviewers and explainers run read-only, and the role picks the model: Opus to plan, Codex at high effort to debug and review, Haiku to explain, Sonnet to build. A provider that is missing or out of room hands over to the other.
 
-Once a local model is set up, routing becomes local-first (`fuseway.routing` chooses). The local model classifies each request for free, and Claude Haiku double-checks anything that looks hard. Structural rules decide first: a large attachment, a repo path you've pinned, or the local model failing twice all go frontier. The local model then matches the request against a catalog of 79 kinds of work (security, data, architecture and so on, versus docs, formatting and helpers). Anything near a frontier rule escalates, and Haiku breaks ties. Frontier work goes to Claude Code or Codex, whichever has more room left in its 5-hour and weekly windows. A reserve of Claude's windows (20% by default) stays free for your own Claude Code sessions. Each reply says who answered and what it cost. `/local`, `/claude` and `/codex` force a backend, and `/usage` shows both windows. See [extension/README.md](extension/README.md).
+Once a local model is set up, routing becomes local-first (`fuseway.useLocalModel` turns it off). The local model classifies each request for free, and Claude Haiku double-checks anything that looks hard. Structural rules decide first: a large attachment, a repo path you've pinned, or the local model failing twice all go frontier. The local model then matches the request against a catalog of 79 kinds of work (security, data, architecture and so on, versus docs, formatting and helpers). Anything near a frontier rule escalates, and Haiku breaks ties. Frontier work goes to Claude Code or Codex, whichever has more room left in its 5-hour and weekly windows. A reserve of Claude's windows (20% by default) stays free for your own Claude Code sessions. Each reply says who answered and what it cost. `/local`, `/claude` and `/codex` force a backend, and `/usage` shows both windows. See [extension/README.md](extension/README.md).
 
 ## Add to a repo
 ```bash
@@ -80,8 +79,8 @@ Then fill in the **Project** and **Commands** sections of `AGENTS.md`.
 ## What's here
 | Path | Purpose |
 |---|---|
-| `bin/fuseway.mjs` | The CLI: `setup`, `doctor`, `init`, `model`, `extension`, `company` |
-| `extension/` | The `@fuseway` chat participant: `router.js` (routing and backends), `route-eval.mjs` (routing accuracy) |
+| `bin/fuseway.mjs` | The CLI: `setup`, `connect`, `doctor`, `init`, `model`, `extension`, `company` |
+| `extension/` | The `@fuseway` chat participant: `router.js` (routing and backends), `model.js` (the Fuseway chat model), `status.js` (status bar), `route-eval.mjs` (routing accuracy). [GUIDE.md](extension/GUIDE.md) is the full reference |
 | `template/` | What `init` writes: the `AGENTS.md` section and starter files |
 | `.agents/fusion/` | MCP server: `ask_local`, `ask_claude`, `ask_codex`, `critique`. See `.agents/context/fusion.md` |
 | `.agents/skills/` | pstack, committed. `scripts/bootstrap.sh` updates it from upstream |

@@ -44,7 +44,7 @@ test('the VSIX manifest has the listing assets and metadata vsce would write', (
 
   // Relative README links would break on the listing page; they point at the files on GitHub instead.
   const readme = files.get('extension/README.md').toString();
-  assert.match(readme, /\]\(https:\/\/github\.com\/griffinseibold\/fuseway\/blob\/HEAD\/extension\/roles\.json\)/);
+  assert.match(readme, /raw\.githubusercontent\.com\/griffinseibold\/fuseway\/main\/docs\/media\//);
   assert.doesNotMatch(readme, /\]\((?!https?:|#)[^)]+\)/);
   // The router's helper ships next to it.
   // Every module a packaged file requires is packaged too.
