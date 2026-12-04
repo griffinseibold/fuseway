@@ -109,7 +109,7 @@ Builder and Debugger can, the way Claude Code and Codex do. Planner, Reviewer an
 VS Code needs a chat model for every request. Fuseway's model is backed by your Claude Code or Codex sign-in, so chat works without a GitHub account. Chosen on its own, without `@fuseway`, it answers read-only through whichever plan has room.
 
 **Windows, macOS, remote?**
-Developed and tested on Linux; the test suite also runs on macOS and Windows. On Windows, Claude Code needs [Git for Windows](https://git-scm.com/download/win). Under Remote-SSH, WSL or Dev Containers, connect the CLIs on the remote side.
+Developed and tested on Linux; Windows and macOS are supported, so please report anything that breaks. On Windows, Claude Code needs [Git for Windows](https://git-scm.com/download/win). Under Remote-SSH, WSL or Dev Containers, connect the CLIs on the remote side.
 
 **Cursor, Windsurf, VSCodium?**
 `@fuseway` uses VS Code's chat participant API, which those editors may not support. The commands, such as Add to This Repo and Set Up Local Model, work anywhere.
