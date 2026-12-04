@@ -55,8 +55,13 @@ export function init(root) {
 }
 export function validatePlan(text, config) {
   if (typeof text !== 'string' || text.length > 32000) fail('CEO plan exceeds 32000 characters');
+  // Models often wrap the JSON in a sentence or a fenced block; judge the plan, not its wrapping. Tries the whole
+  // reply, then the last fenced block, then the outermost braces.
+  const fenced = [...text.matchAll(/```(?:json)?\s*([\s\S]*?)```/g)].map(m => m[1]);
+  const braces = text.includes('{') ? [text.slice(text.indexOf('{'), text.lastIndexOf('}')+1)] : [];
   let plan;
-  try { plan = JSON.parse(text.replace(/^```(?:json)?\s*|\s*```$/g,'')); } catch { fail('CEO must return a JSON task graph'); }
+  for (const candidate of [text, ...fenced.reverse(), ...braces]) { try { plan = JSON.parse(candidate.trim()); break; } catch {} }
+  if (plan === undefined) fail('CEO must return a JSON task graph');
   if (!plan || !Array.isArray(plan.tasks) || !plan.tasks.length || plan.tasks.length > config.budget.calls - 1) fail('CEO must delegate 1..calls-1 tasks');
   const seen = new Set();
   for (const t of plan.tasks) {

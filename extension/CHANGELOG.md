@@ -12,7 +12,7 @@ First Marketplace release.
 - **Claude can prove its changes:** Builder and Debugger on Claude may run common test, build and lint commands; anything else it wanted to run is named in the reply.
 - `fuseway.claudeModel` and `fuseway.codexEffort` apply in every mode; empty lets each role pick.
 - **Windows:** finds npm-installed CLIs and runs them without a shell, so multi-line prompts arrive intact. Setup terminals run the bundled CLI directly, the same in PowerShell, cmd.exe and bash.
-- **Agent company grading:** a check the team made hang counts as a failure; every run checks acceptance at the baseline first; a check that flips on rerun is flagged flaky and kept out of elections; partial credit and token tie-breaks; `company report` scoreboard.
+- **Agent company grading:** a check the team made hang counts as a failure; every run checks acceptance at the baseline first; a check that flips on rerun is flagged flaky and kept out of elections; partial credit and token tie-breaks; a CEO plan wrapped in prose or a fenced block is read instead of failing the team; `company report` scoreboard.
 - The request debug file (`.fuseway/debug/`) no longer shows up in `git status`.
 
 ## 0.4.1 (2026-11-21)

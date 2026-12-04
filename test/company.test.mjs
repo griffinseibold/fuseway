@@ -313,3 +313,9 @@ test('three actual distinct paired challenges elect efficient CEO across clean b
   assert.equal(status.totalRuns,3);assert.ok(status.runs.every(r=>r.record&&r.trials.every(t=>typeof t.calls==='number')));
   assert.equal(JSON.stringify(status).includes('artifact ready'),false);
 });
+test('a CEO plan wrapped in prose or a fenced block is read; one without JSON is not',()=>{
+  const config={budget:{calls:5},roster:[{id:'local-builder',enabled:true,roles:['builder']}]};
+  const tasks='{"tasks":[{"id":"build","worker":"local-builder","prompt":"make it","dependsOn":[]}]}';
+  for(const text of [tasks,'```json\n'+tasks+'\n```','Here is the plan:\n\n```json\n'+tasks+'\n```','Plan: '+tasks+' Done.']) assert.equal(validatePlan(text,config).tasks[0].id,'build',text);
+  assert.throws(()=>validatePlan('I would build it first.',config),/JSON task graph/);
+});
