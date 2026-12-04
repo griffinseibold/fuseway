@@ -81,7 +81,16 @@ function linkSkills(root, rel) {
   const path = join(root, rel);
   let stat;
   try { stat = lstatSync(path); } catch {}
-  if (!stat) { mkdirSync(dirname(path), { recursive: true }); symlinkSync('../.agents/skills', path); return report(rel, 'created'); }
+  if (!stat) {
+    mkdirSync(dirname(path), { recursive: true });
+    try { symlinkSync('../.agents/skills', path, 'dir'); }
+    catch (e) {
+      // Windows allows symlinks only with Developer Mode on (or as admin). Skills still work from .agents/skills.
+      if (e.code !== 'EPERM') throw e;
+      return report(rel, 'skipped (Windows needs Developer Mode for this link; turn it on and rerun, or point your agent at .agents/skills)');
+    }
+    return report(rel, 'created');
+  }
   if (stat.isSymbolicLink() && readlinkSync(path) === '../.agents/skills') return report(rel, 'unchanged');
   report(rel, 'skipped (exists and is not a link to .agents/skills)');
 }

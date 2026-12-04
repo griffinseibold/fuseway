@@ -30,7 +30,7 @@ function safeFile(root, rel) {
   const path = resolve(root,rel);
   if (relative(root,path).startsWith('..')) throw new Error('Protected verifier escapes repository');
   let current = root;
-  for (const part of relative(root,path).split('/')) {
+  for (const part of relative(root,path).split(/[\\/]/)) {
     current = join(current,part);
     if (existsSync(current) && lstatSync(current).isSymbolicLink()) throw new Error(`Protected path has symlink: ${rel}`);
   }
@@ -41,7 +41,7 @@ function restore(root, snapshot) {
   for (const [rel, content, mode] of snapshot) {
     // Remove symlinks or directories inserted by a worker, including ancestors.
     let current = root;
-    const parts = rel.split('/');
+    const parts = rel.split(/[\\/]/);
     for (const part of parts.slice(0,-1)) {
       current = join(current,part);
       if (statOrNull(current) && (!lstatSync(current).isDirectory() || lstatSync(current).isSymbolicLink())) rmSync(current,{recursive:true,force:true});
@@ -154,7 +154,8 @@ export class Company {
     // Parse owner input before creating any runtime files or invoking a backend.
     const config = this.config();
     const mission = validateMission(readJson(resolve(this.root,missionFile)));
-    const protectedPaths = [...new Set([...mission.protectedPaths,'.fuseway/company.json',relative(this.root,resolve(this.root,missionFile))])];
+    // Repository paths use / on every platform, so Windows paths compare and restore the same way.
+    const protectedPaths = [...new Set([...mission.protectedPaths,'.fuseway/company.json',relative(this.root,resolve(this.root,missionFile))].map(p => p.replace(/\\/g,'/')))];
     if (protectedPaths.some(p => p.startsWith('../') || p === '..')) throw new Error('Mission must live inside the repository');
     const snapshot = protectedPaths.map(p => { const path = safeFile(this.root,p); return [p,readFileSync(path),lstatSync(path).mode & 0o777]; });
     if (challenge && config.roster.filter(p => p.enabled && p.roles.includes('ceo')).length < 2) throw new Error('Enable at least two CEO profiles before a challenge');

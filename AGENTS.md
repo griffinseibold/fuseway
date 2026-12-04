@@ -8,7 +8,7 @@
 - Whole tasks: `node eval/run-tasks.mjs --check-tests`, then `--arm frontier` / `--arm local-first` and `--report` (spends frontier quota; see `.agents/context/eval.md`)
 - Routing accuracy: `node extension/route-eval.mjs` (real Qwen and Haiku; about 10K Claude tokens)
 - Third-party skills: `node scripts/vendor-skills.mjs` (pins and copies them into `.agents/skills/`; see `.agents/context/skills.md`)
-- Lint/format: `node --check bin/fuseway.mjs .agents/fusion/*.mjs extension/*.js && bash -n local-llm/bench.sh scripts/bootstrap.sh`
+- Lint/format: `for f in bin/fuseway.mjs .agents/fusion/*.mjs extension/*.js extension/*.mjs company/*.mjs eval/*.mjs; do node --check "$f"; done && bash -n local-llm/bench.sh scripts/bootstrap.sh` (one file per `node --check`: it ignores extra files)
 - Files under `template/` and `.agents/fusion/` are what `fuseway init` installs into other repos: change them with that in mind.
 
 <!-- fuseway:begin -->

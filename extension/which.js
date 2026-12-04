@@ -23,6 +23,8 @@ function which(name, fallbacks = [], { env = process.env, platform = process.pla
 // `node <script> %*`, so run that script with Node directly. The shim's own rule picks Node: node.exe next to the
 // shim, else node on PATH. Without either, VS Code's own binary runs it as Node.
 function command(bin, { env = process.env, platform = process.platform, execPath = process.execPath } = {}) {
+  // A CLI given as its JavaScript entry point (CLAUDE_BIN=…/cli.js) runs with Node on every platform.
+  if (/\.[cm]?js$/i.test(bin)) return node(path.dirname(bin), bin, { env, platform, execPath });
   if (platform !== 'win32' || !/\.(cmd|bat)$/i.test(bin)) return { file: bin, args: [], env: {} };
   let text = '';
   try { text = fs.readFileSync(bin, 'utf8'); } catch {}
@@ -30,10 +32,14 @@ function command(bin, { env = process.env, platform = process.platform, execPath
   const m = text.match(/"%~?dp0%?\\([^"]+)"\s*%\*/);
   if (!m) throw new Error(`${bin} isn't an npm shim Fuseway can run directly; point CLAUDE_BIN, CODEX_BIN or GROK_BIN at the .exe or .js instead`);
   const dir = path.dirname(bin);
-  const script = path.join(dir, ...m[1].split('\\'));
-  const local = path.join(dir, 'node.exe');
-  const node = fs.existsSync(local) ? local : which('node', [], { env, platform });
-  if (path.isAbsolute(node)) return { file: node, args: [script], env: {} };
+  return node(dir, path.join(dir, ...m[1].split('\\')), { env, platform, execPath });
+}
+
+// Runs `script` with node.exe next to it, else node on PATH, else VS Code's own binary as Node.
+function node(dir, script, { env, platform, execPath }) {
+  const local = path.join(dir, platform === 'win32' ? 'node.exe' : 'node');
+  const found = fs.existsSync(local) ? local : which('node', [], { env, platform });
+  if (path.isAbsolute(found)) return { file: found, args: [script], env: {} };
   return { file: execPath, args: [script], env: { ELECTRON_RUN_AS_NODE: '1' } };
 }
 

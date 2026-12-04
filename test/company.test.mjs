@@ -186,7 +186,7 @@ test('finite config limits and mission traversal are rejected',()=>{
   assert.throws(()=>validateMission({id:'x',goal:'x',checks:[['node']],protectedPaths:['../outside']}));
   assert.throws(()=>validateMission({id:'x',goal:'x',checks:[['node']],protectedPaths:['.fuseway/company/leader.json']}));
 });
-test('dangling verifier symlinks are removed without writing outside trial; executable modes survive',async t=>{
+test('dangling verifier symlinks are removed without writing outside trial; executable modes survive',{skip:process.platform==='win32'&&'symlinks and Unix file modes need Developer Mode or do not exist on Windows'},async t=>{
   const {root,git}=await fixture(t);
   chmodSync(join(root,'verify.mjs'),0o755);await git('add','.');await git('-c','user.name=T','-c','user.email=t@t','commit','-qm','executable verifier');
   const outside=mkdtempSync(join(tmpdir(),'company-outside-'));t.after(()=>rmSync(outside,{recursive:true,force:true}));

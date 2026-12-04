@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      # Keep line endings as committed, so files compare byte for byte on Windows too.
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Syntax
+        shell: bash
+        run: for f in bin/fuseway.mjs .agents/fusion/*.mjs extension/*.js extension/*.mjs company/*.mjs eval/*.mjs; do node --check "$f"; done
+      - name: Tests
+        run: node --test "test/*.test.mjs"
+      - name: Package
+        run: node extension/build.mjs fuseway.vsix
+      - uses: actions/upload-artifact@v4
+        if: matrix.os == 'ubuntu-latest'
+        with:
+          name: fuseway-vsix
+          path: fuseway.vsix

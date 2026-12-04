@@ -79,3 +79,11 @@ test('command() leaves executables alone, and refuses a .cmd it cannot read as a
   writeFileSync(join(dir, 'grok.bat'), '@echo off\r\ngrok-real.exe %*\r\n');
   assert.throws(() => command(join(dir, 'grok.bat'), win([])), /GROK_BIN/);
 });
+
+test('command() runs a JavaScript entry point with Node on any platform', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'fuseway-which-'));
+  writeFileSync(join(dir, 'node.exe'), '');
+  assert.deepEqual(command(join(dir, 'cli.js'), win([])), { file: join(dir, 'node.exe'), args: [join(dir, 'cli.js')], env: {} });
+  const linux = command('/opt/claude/cli.mjs', { platform: 'linux', env: { PATH: '' }, execPath: '/usr/bin/node' });
+  assert.deepEqual(linux, { file: '/usr/bin/node', args: ['/opt/claude/cli.mjs'], env: { ELECTRON_RUN_AS_NODE: '1' } });
+});

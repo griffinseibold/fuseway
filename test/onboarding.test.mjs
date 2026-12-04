@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { runInNewContext } from 'node:vm';
@@ -112,10 +112,9 @@ test('the status bar shows what is left of each subscription and whether the loc
 
 test('headless Claude may run tests when it can edit, only git reads when it cannot, and reports denials', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'fuseway-fake-claude-'));
-  const fake = join(dir, 'claude');
-  // Prints the arguments it got, then a result with one permission denial.
-  writeFileSync(fake, `#!${process.execPath}\nconst args = process.argv.slice(2);\nconsole.log(JSON.stringify({ type: 'result', result: JSON.stringify(args), session_id: 's', usage: { input_tokens: 1, output_tokens: 1 }, permission_denials: [{ tool_name: 'Bash', tool_input: { command: 'node repro.js' } }, { tool_name: 'Bash', tool_input: { command: 'node repro.js' } }] }));\n`);
-  chmodSync(fake, 0o755);
+  const fake = join(dir, 'claude.mjs');
+  // Prints the arguments it got, then a result with one permission denial. A .mjs runs with Node on every platform.
+  writeFileSync(fake, `const args = process.argv.slice(2);\nconsole.log(JSON.stringify({ type: 'result', result: JSON.stringify(args), session_id: 's', usage: { input_tokens: 1, output_tokens: 1 }, permission_denials: [{ tool_name: 'Bash', tool_input: { command: 'node repro.js' } }, { tool_name: 'Bash', tool_input: { command: 'node repro.js' } }] }));\n`);
   const before = process.env.CLAUDE_BIN, state = process.env.FUSEWAY_STATE_DIR;
   process.env.CLAUDE_BIN = fake; process.env.FUSEWAY_STATE_DIR = dir;
   t.after(() => { process.env.CLAUDE_BIN = before ?? ''; if (before === undefined) delete process.env.CLAUDE_BIN; process.env.FUSEWAY_STATE_DIR = state ?? ''; if (state === undefined) delete process.env.FUSEWAY_STATE_DIR; });
