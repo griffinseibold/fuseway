@@ -7,7 +7,7 @@
 //   fuseway extension                    build and install the @fuseway VS Code chat participant
 //   fuseway setup                        one-time machine setup: PATH, local model, extension, then doctor
 //   fuseway connect [claude] [codex]     install the Claude Code or Codex CLI if missing, then sign in
-//   fuseway company init|status|run <mission.json>|challenge <mission.json>|stop <run-id>
+//   fuseway company init|status|report|run <mission.json>|challenge <mission.json>|stop <run-id>
 //   fuseway doctor [--json]              check the CLIs, their sign-ins and the local model
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';

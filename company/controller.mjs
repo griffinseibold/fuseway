@@ -16,7 +16,7 @@ export function atomic(path, value) {
 export function processCall(command, args, { cwd, signal, timeout = 30000 } = {}) {
   return new Promise((ok, fail) => {
     execFile(command,args,{ cwd, signal, timeout, maxBuffer:1024*1024, encoding:'utf8', env:{...process.env, GIT_TERMINAL_PROMPT:'0'} },(error,stdout,stderr) => {
-      if (error) fail(Object.assign(new Error(`${command}: ${stderr || error.message}`), {code:error.code,stdout,stderr}));
+      if (error) fail(Object.assign(new Error(`${command}: ${error.killed ? `timed out after ${timeout} ms` : stderr || error.message}`), {code:error.code,killed:!!error.killed,signal:error.signal,stdout,stderr}));
       else ok({stdout,stderr,code:0});
     });
   });
@@ -61,6 +61,28 @@ function bounded(promise, signal) {
     Promise.resolve(promise).then(ok,fail).finally(() => signal.removeEventListener('abort',abort));
   });
 }
+// A check that couldn't start (missing command, no permission) says nothing about the team's work. A check that
+// ran and failed, timed out or was killed is a failure the team caused.
+const launchError = error => typeof error.code === 'string' && !error.killed;
+// One trial's result, for comparing two teams on the same mission.
+export function score(t) {
+  const checks = t?.checks || [];
+  return { passed:t?.status === 'completed', checksPassed:checks.filter(c => c.passed).length, checks:checks.length, calls:t?.calls?.length ?? Infinity,
+    tokens:t && !t.usageIncomplete ? (t.inTok || 0)+(t.outTok || 0) : null };
+}
+// 1 when a beat b, -1 when b beat a, 0 for no difference worth counting. Passing beats failing. Between two
+// failures, more checks passed wins. Between two passes, fewer top-level calls wins, and on equal calls, at least
+// 10% fewer observed tokens when both teams reported complete usage.
+export function compare(a, b) {
+  const x = score(a), y = score(b);
+  if (x.passed !== y.passed) return x.passed ? 1 : -1;
+  if (!x.passed) return Math.sign(x.checksPassed-y.checksPassed);
+  if (a.usageIncomplete || b.usageIncomplete) return 0;
+  if (x.calls !== y.calls) return x.calls < y.calls ? 1 : -1;
+  if (x.tokens !== null && y.tokens !== null && Math.min(x.tokens,y.tokens) < 0.9*Math.max(x.tokens,y.tokens)) return x.tokens < y.tokens ? 1 : -1;
+  return 0;
+}
+const unreliable = t => t?.checks?.some(c => c.infrastructure || c.flaky);
 export class Company {
   constructor(root, { agent = routerCall, process = processCall, onProgress = () => {} } = {}) {
     this.root = resolve(root); this.dir = join(this.root,'.fuseway/company'); this.agent = agent; this.process = process; this.onProgress = onProgress;
@@ -86,6 +108,39 @@ export class Company {
     const records = this.records().sort((a,b) => (b.createdAt || 0)-(a.createdAt || 0));
     const runs = records.slice(0,20).map(r => ({id:r.id,missionId:r.mission?.id,challenge:r.challenge,status:r.status,createdAt:r.createdAt,finishedAt:r.finishedAt,error:r.error,election:r.election,baselinePassed:r.baselinePassed,interrupted:!finished.has(r.status) && !locked,record:join(this.dir,'runs',`${r.id}.json`),trials:r.trials.map(t => ({candidate:t.candidate?.id,status:t.status,workspace:t.workspace,calls:t.calls?.length,inTok:t.inTok,outTok:t.outTok,usageIncomplete:t.usageIncomplete,ms:t.ms,error:t.error,models:t.calls?.map(c => ({profile:c.profile,model:c.model})),checks:t.checks?.map(c => ({argv:c.argv,passed:c.passed,ms:c.ms,error:c.error?.slice(0,300)}))}))}));
     return { leader:this.leader(config), roster:config.roster, controllerLocked:locked, controllerNote:locked ? 'A lock can outlive a crashed controller. Inspect lock/owner.json before manual recovery.' : undefined, totalRuns:records.length, runs, review:'Original checkout is unchanged. Review trial.workspace with git -C PATH diff and git -C PATH status. Copy reviewed changes manually; automatic apply is not supported.' };
+  }
+  // A read-only scoreboard from the saved runs: how each CEO's teams did, and head-to-head results from challenges.
+  // No model calls. Each CEO is grouped by its profile and observed model, since a new model starts a new record.
+  report() {
+    const records = this.records().filter(r => finished.has(r.status) && !r.baselinePassed).sort((a,b) => (a.createdAt || 0)-(b.createdAt || 0));
+    const key = t => `${t.candidate?.id} (${t.calls?.[0]?.model || 'unknown'}${t.calls?.[0]?.effort ? ` · ${t.calls[0].effort}` : ''})`;
+    const teams = {}, pairs = {};
+    const mean = xs => xs.length ? Math.round(xs.reduce((a,b) => a+b,0)/xs.length*10)/10 : null;
+    for (const r of records) {
+      for (const t of r.trials.filter(t => ['completed','failed'].includes(t.status))) {
+        const k = key(t), s = score(t);
+        const row = teams[k] ??= {ceo:t.candidate?.id,model:t.calls?.[0]?.model || 'unknown',effort:t.calls?.[0]?.effort,trials:0,completed:0,unreliable:0,checkShare:[],calls:[],tokens:[],ms:[],missions:new Set()};
+        row.trials++; if (s.passed) row.completed++; if (unreliable(t)) row.unreliable++;
+        if (s.checks) row.checkShare.push(s.checksPassed/s.checks);
+        row.calls.push(s.calls); if (s.tokens !== null) row.tokens.push(s.tokens); if (t.ms) row.ms.push(t.ms);
+        row.missions.add(r.mission?.id);
+      }
+      if (!r.challenge) continue;
+      const usable = r.trials.filter(t => ['completed','failed'].includes(t.status) && !unreliable(t));
+      for (const a of usable) for (const b of usable) {
+        if (a === b) continue;
+        const cell = pairs[`${key(a)} vs ${key(b)}`] ??= {wins:0,losses:0,ties:0};
+        const c = compare(a,b);
+        cell[c > 0 ? 'wins' : c < 0 ? 'losses' : 'ties']++;
+      }
+    }
+    return {
+      note:'Each trial is one team run, graded only by the owner checks. Unreliable trials had a check that could not start or changed its answer on rerun; they never count in elections. Calls, tokens and time are as reported by each CLI.',
+      teams:Object.values(teams).map(t => ({ceo:t.ceo,model:t.model,effort:t.effort,trials:t.trials,completed:t.completed,passRate:Math.round(t.completed/t.trials*100)/100,
+        meanCheckShare:mean(t.checkShare),meanCalls:mean(t.calls),meanTokens:t.tokens.length ? Math.round(mean(t.tokens)) : null,meanSeconds:t.ms.length ? mean(t.ms.map(x => x/1000)) : null,
+        unreliable:t.unreliable,missions:t.missions.size})).sort((a,b) => b.passRate-a.passRate || (a.meanCalls ?? 99)-(b.meanCalls ?? 99)),
+      headToHead:pairs,
+    };
   }
   stop(id) {
     if (!idPattern.test(id)) throw new Error('Use a run ID from company status');
@@ -132,8 +187,9 @@ export class Company {
       // Every team receives the same immutable owner input and initial commit.
       record.comparison = fingerprint({mission,baseline:record.baseline,verifiers:snapshot.map(([p,b,mode]) => [p,b.toString('base64'),mode]),roster:config.roster,budget:config.budget});
       record.missionEvidence = fingerprint({goal:mission.goal,checks:mission.checks,verifiers:snapshot.filter(([p]) => mission.protectedPaths.includes(p)).map(([p,b,mode]) => [p,b.toString('base64'),mode])});
-      record.policy = fingerprint({roster:config.roster,budget:config.budget,rule:'three-distinct-paired-wins-v1'});
-      if (challenge) {
+      record.policy = fingerprint({roster:config.roster,budget:config.budget,rule:'three-distinct-paired-wins-v2'});
+      // Acceptance must fail before any team works, or a pass proves nothing; checked before spending quota.
+      {
         const baselineWorkspace = join(this.dir,'worktrees',id,'_baseline');
         mkdirSync(dirname(baselineWorkspace),{recursive:true});
         await proc('git',['worktree','add','--detach',baselineWorkspace,record.baseline]);
@@ -146,13 +202,14 @@ export class Company {
             await bounded(this.process(argv[0],argv.slice(1),{cwd:baselineWorkspace,signal:overall,timeout:config.budget.checkMs}),overall);
             record.baselineChecks.push({argv,passed:true});
           } catch (error) {
+            if (error.killed) throw new Error(`Baseline verifier timed out after ${config.budget.checkMs} ms before any team worked; fix it or raise budget.checkMs. No model calls were made.`);
             if (typeof error.code !== 'number') throw new Error(`Baseline verifier could not execute: ${error.message}`);
             record.baselineChecks.push({argv,passed:false,error:error.message});
           }
         }
         record.baselinePassed = record.baselineChecks.every(c => c.passed);
         save();
-        if (record.baselinePassed) throw new Error('Acceptance already passes at baseline. Strengthen the mission verifier before a leadership challenge. No model calls were made.');
+        if (record.baselinePassed) throw new Error('Acceptance already passes at baseline, so a team passing it would prove nothing. Strengthen the mission verifier. No model calls were made.');
       }
       for (const candidate of candidates) {
         overall.throwIfAborted();
@@ -197,10 +254,19 @@ export class Company {
             teamSignal.throwIfAborted();
             const check = {argv,startedAt:Date.now()}; trial.checks.push(check);
             try { Object.assign(check,await teamProcess(argv[0],argv.slice(1),trial.workspace,config.budget.checkMs),{passed:true}); }
-            catch (error) { Object.assign(check,{passed:false,error:error.message,stdout:error.stdout,stderr:error.stderr,infrastructure:typeof error.code !== 'number'}); }
+            catch (error) {
+              Object.assign(check,{passed:false,error:error.message,stdout:error.stdout,stderr:error.stderr,timedOut:error.killed || undefined,infrastructure:launchError(error) || undefined});
+              // Run a failure once more: a check that changes its answer on the same code is not evidence.
+              if (!check.infrastructure && !teamSignal.aborted) {
+                try { await teamProcess(argv[0],argv.slice(1),trial.workspace,config.budget.checkMs); check.flaky = true; }
+                catch {}
+              }
+            }
             check.ms = Date.now()-check.startedAt; save();
           }
           teamSignal.throwIfAborted();
+          // What the team changed, for review and the report. Restored verifiers match the baseline, so they don't show.
+          try { trial.changed = (await teamProcess('git',['status','--porcelain','--untracked-files=all'],trial.workspace)).stdout.split('\n').filter(Boolean).map(l => l.slice(3)).slice(0,200); } catch {}
           trial.status = trial.checks.every(c => c.passed) ? 'completed' : 'failed';
         } catch (error) { trial.status = cancel.signal.aborted || signal?.aborted ? 'cancelled' : 'failed'; trial.error = error.message; }
         finally { trial.ms = Date.now()-trial.startedAt; save(); }
@@ -234,12 +300,11 @@ export class Company {
       const won = new Set(), lost = new Set();
       for (const r of latest.values()) {
         const a = r.trials.find(t => t.candidate.id === leader.id), b = r.trials.find(t => t.candidate.id === challenger.candidate.id);
-        if (a?.checks?.some(c => c.infrastructure) || b?.checks?.some(c => c.infrastructure)) continue;
+        if (unreliable(a) || unreliable(b)) continue;
         if (!known(a) || !known(b) || identity(a) !== identity(incumbent) || identity(b) !== identity(challenger)) continue;
-        const aPassed = a.status === 'completed', bPassed = b.status === 'completed';
-        const measured = !a.usageIncomplete && !b.usageIncomplete;
-        if (bPassed && (!aPassed || measured && b.calls.length < a.calls.length)) won.add(r.mission.id);
-        if (aPassed && (!bPassed || measured && a.calls.length < b.calls.length)) lost.add(r.mission.id);
+        const result = compare(b,a);
+        if (result > 0) won.add(r.mission.id);
+        if (result < 0) lost.add(r.mission.id);
       }
       wins[challenger.candidate.id] = won.size;
       losses[challenger.candidate.id] = lost.size;

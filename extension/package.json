@@ -131,7 +131,7 @@
           },
           {
             "name": "company",
-            "description": "Run an owner-configured agent company: init, status, run, challenge, stop"
+            "description": "Run an owner-configured agent company: init, status, report, run, challenge, stop"
           }
         ]
       }

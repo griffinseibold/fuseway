@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, symlinkSync, chmodSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { Company, processCall, atomic } from '../company/controller.mjs';
+import { Company, processCall, atomic, compare, score } from '../company/controller.mjs';
 import { init, readJson, validateConfig, validateMission, validatePlan, fingerprint } from '../company/config.mjs';
 import { command } from '../company/cli.mjs';
 
@@ -236,12 +236,63 @@ test('latest comparable pairs replace replays regardless of filenames, renamed c
   assert.equal(company.elect(config,unknown,leader).leader,'local-ceo');
 });
 test('verifier deadline cannot turn a hung acceptance process into success',async t=>{
+  const {root,config,git}=await fixture(t);config.budget.checkMs=300;
+  writeFileSync(join(root,'.fuseway/company.json'),JSON.stringify(config));
+  // Fails quickly at baseline; hangs once the team writes "hang", so the team caused the timeout.
+  writeFileSync(join(root,'verify.mjs'),"import { existsSync, readFileSync } from 'node:fs'; if(existsSync('artifact.txt') && readFileSync('artifact.txt','utf8')==='hang') setInterval(()=>{},1000); else process.exit(1);\n");
+  await git('add','.');await git('-c','user.name=T','-c','user.email=t@t','commit','-qm','slow verifier');
+  const run=await new Company(root,{agent:async(profile,opts)=>{if(profile.roles.includes('builder')) writeFileSync(join(opts.cwd,'artifact.txt'),'hang');return result(profile.roles.includes('ceo')?plan:'ok');}}).run('mission.json');
+  const check=run.trials[0].checks[0];
+  assert.equal(run.status,'failed');assert.equal(check.passed,false);assert.equal(check.timedOut,true);
+  // A hang the team caused is a failure, not an infrastructure problem that would drop the pair from elections.
+  assert.equal(check.infrastructure,undefined);
+  assert.deepEqual(run.trials[0].changed,['artifact.txt']);
+});
+test('a verifier that hangs before any team works stops the run without model calls',async t=>{
   const {root,config,git}=await fixture(t);config.budget.checkMs=80;
   writeFileSync(join(root,'.fuseway/company.json'),JSON.stringify(config));
   writeFileSync(join(root,'verify.mjs'),'setInterval(()=>{},1000);');
   await git('add','.');await git('-c','user.name=T','-c','user.email=t@t','commit','-qm','slow verifier');
-  const run=await new Company(root,{agent:agent([])}).run('mission.json');
-  assert.equal(run.status,'failed');assert.equal(run.trials[0].checks[0].passed,false);
+  let calls=0;
+  const run=await new Company(root,{agent:async()=>{calls++;return result(plan);}}).run('mission.json');
+  assert.equal(run.status,'failed');assert.equal(calls,0);assert.match(run.error,/timed out .* No model calls/);
+});
+test('a plain run whose acceptance already passes spends no model calls',async t=>{
+  const {root,git}=await fixture(t);writeFileSync(join(root,'artifact.txt'),'done');await git('add','.');await git('-c','user.name=T','-c','user.email=t@t','commit','-qm','already done');
+  let calls=0;
+  const run=await new Company(root,{agent:async()=>{calls++;return result(plan);}}).run('mission.json');
+  assert.equal(run.status,'failed');assert.equal(calls,0);assert.match(run.error,/already passes/);
+});
+test('a check that changes its answer on rerun is flagged flaky and never counts in elections',async t=>{
+  const {root,git}=await fixture(t);
+  // Fails the first time it sees the artifact, passes after.
+  writeFileSync(join(root,'verify.mjs'),"import { existsSync, writeFileSync } from 'node:fs'; if(!existsSync('artifact.txt')) process.exit(1); if(!existsSync('seen')){writeFileSync('seen','');process.exit(1);}\n");
+  await git('add','.');await git('-c','user.name=T','-c','user.email=t@t','commit','-qm','flaky verifier');
+  const run=await new Company(root,{agent:agent(['create artifact'])}).run('mission.json');
+  assert.equal(run.trials[0].status,'failed');assert.equal(run.trials[0].checks[0].flaky,true);
+});
+test('scoring: passing beats failing, partial credit between failures, then calls, then clearly fewer tokens',()=>{
+  const t=(status,passed,calls,tokens,extra={})=>({status,checks:[{passed:passed>0},{passed:passed>1}],calls:Array(calls).fill({}),inTok:tokens,outTok:0,usageIncomplete:false,...extra});
+  assert.equal(compare(t('completed',2,3,900),t('failed',1,1,10)),1);
+  assert.equal(compare(t('failed',1,4,900),t('failed',0,1,10)),1);
+  assert.equal(compare(t('failed',0,4,900),t('failed',0,1,10)),0);
+  assert.equal(compare(t('completed',2,2,900),t('completed',2,3,100)),1);
+  assert.equal(compare(t('completed',2,2,800),t('completed',2,2,1000)),1);
+  assert.equal(compare(t('completed',2,2,950),t('completed',2,2,1000)),0);
+  assert.equal(compare(t('completed',2,2,100),t('completed',2,3,1000,{usageIncomplete:true})),0);
+  assert.equal(score(t('failed',1,2,5)).checksPassed,1);
+});
+test('report scores each CEO identity and head-to-head results without model calls',async t=>{
+  const {root,config}=await fixture(t);const company=new Company(root);
+  const trial=(id,status,n,model)=>({candidate:config.roster.find(p=>p.id===id),status,calls:Array.from({length:n},()=>({model})),usageIncomplete:false,inTok:100*n,outTok:0,ms:2000,checks:[{passed:status==='completed'}]});
+  atomic(join(company.dir,'runs','a.json'),{id:'a',mission:{id:'m1'},challenge:true,status:'completed',createdAt:1,trials:[trial('local-ceo','failed',3,'qwen'),trial('challenger','completed',2,'gpt')]});
+  atomic(join(company.dir,'runs','b.json'),{id:'b',mission:{id:'m2'},challenge:false,status:'completed',createdAt:2,trials:[trial('local-ceo','completed',4,'qwen')]});
+  atomic(join(company.dir,'runs','c.json'),{id:'c',mission:{id:'m3'},challenge:false,status:'failed',baselinePassed:true,createdAt:3,trials:[]});
+  const report=JSON.parse(await command(root,'report'));
+  const local=report.teams.find(x=>x.ceo==='local-ceo');
+  assert.deepEqual([local.trials,local.completed,local.passRate,local.meanCalls,local.missions],[2,1,0.5,3.5,2]);
+  assert.equal(report.teams[0].ceo,'challenger');
+  assert.deepEqual(report.headToHead['challenger (gpt) vs local-ceo (qwen)'],{wins:1,losses:0,ties:0});
 });
 test('three actual distinct paired challenges elect efficient CEO across clean baselines; progress is reviewable',async t=>{
   const {root,git,mission}=await fixture(t);const progress=[];
