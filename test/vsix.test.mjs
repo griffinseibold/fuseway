@@ -47,5 +47,5 @@ test('the VSIX manifest has the listing assets and metadata vsce would write', (
   assert.match(readme, /\]\(https:\/\/github\.com\/griffinseibold\/fuseway\/blob\/HEAD\/extension\/roles\.json\)/);
   assert.doesNotMatch(readme, /\]\((?!https?:|#)[^)]+\)/);
   // The router's helper ships next to it.
-  assert.ok(files.has('extension/which.js'));
+  for (const f of ['which.js', 'status.js', 'roles.js', 'learner.js']) assert.ok(files.has(`extension/${f}`), f);
 });
