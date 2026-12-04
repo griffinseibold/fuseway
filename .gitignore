@@ -6,3 +6,4 @@ node_modules/
 .agents/usage.jsonl
 extension/*.vsix
 .fuseway/debug/
+.audit/
