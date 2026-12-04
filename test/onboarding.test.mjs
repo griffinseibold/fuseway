@@ -130,3 +130,34 @@ test('headless Claude may run tests when it can edit, only git reads when it can
   assert.ok(!readAllowed.some((a) => a.startsWith('Bash(npm')));
   assert.equal(read[read.indexOf('--permission-mode') + 1], 'plan');
 });
+
+// The Fuseway language model: what VS Code needs so chat works without a GitHub sign-in.
+test('the Fuseway model is always offered, answers read-only by headroom, and explains when nothing is connected', async () => {
+  const M = require('../extension/model.js');
+  const Rt = require('../extension/router.js');
+  class LanguageModelTextPart { constructor(value) { this.value = value; } }
+  const vscode = { LanguageModelTextPart, LanguageModelChatMessageRole: { User: 1, Assistant: 2 } };
+  const settings = () => ({ get: (k, d) => ({ claudeModel: '' }[k] ?? d) });
+  const calls = [], said = [];
+  const realRun = Rt.run, realInstalled = Rt.installed, realLimits = Rt.readLimits;
+  try {
+    Rt.readLimits = () => ({ claude: { used: 0.9, resetsAt: Date.now() / 1000 + 3600 }, codex: { used: 0.1, resetsAt: Date.now() / 1000 + 3600 } });
+    Rt.run = async (backend, opts) => { calls.push({ backend, opts }); return { text: 'answer' }; };
+    Rt.installed = () => ({ claude: false, codex: false });
+    const p = M.provider(vscode, { settings, cwd: () => '/repo' });
+    const info = await p.provideLanguageModelChatInformation({ silent: true });
+    assert.equal(info[0].id, 'fuseway');
+    assert.equal(info[0].capabilities.toolCalling, true);
+    await p.provideLanguageModelChatResponse(info[0], [{ role: 1, content: [new LanguageModelTextPart('hi')] }], {}, { report: (x) => said.push(x.value) });
+    assert.equal(calls.length, 0);
+    assert.match(said[0], /Connect Claude or Codex/);
+    Rt.installed = () => ({ claude: true, codex: true });
+    const messages = [{ role: 1, content: [new LanguageModelTextPart('what is 2+2?')] }, { role: 2, content: [new LanguageModelTextPart('4')] }, { role: 1, content: [new LanguageModelTextPart('and 3+3?')] }];
+    await p.provideLanguageModelChatResponse(info[0], messages, {}, { report: (x) => said.push(x.value) });
+    // Codex has more room left, so it answers; read-only either way.
+    assert.deepEqual([calls[0].backend, calls[0].opts.allowEdits, calls[0].opts.cwd], ['codex', false, '/repo']);
+    assert.equal(calls[0].opts.prompt, 'User: what is 2+2?\n\nAssistant: 4\n\nUser: and 3+3?');
+    assert.equal(said.at(-1), 'answer');
+    assert.equal(await p.provideTokenCount(info[0], 'abcdefgh'), 2);
+  } finally { Rt.run = realRun; Rt.installed = realInstalled; Rt.readLimits = realLimits; }
+});

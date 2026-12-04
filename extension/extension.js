@@ -10,6 +10,7 @@ const r = require('./router');
 const L = require('./learner');
 const Ro = require('./roles');
 const St = require('./status');
+const Lm = require('./model');
 
 const FORCED = ['local', 'claude', 'codex', 'grok'];
 const ROOT = fs.existsSync(path.join(__dirname, 'bin', 'fuseway.mjs')) ? __dirname : path.join(__dirname, '..');
@@ -297,7 +298,7 @@ function cli(args, { show = true } = {}) {
 // download). The terminal's process is the CLI itself, run by VS Code's own Node, so no shell parses the command:
 // the same on bash, PowerShell and cmd.exe. The CLI runs each step in order and waits for it.
 function inTerminal(args, name = 'Fuseway setup') {
-  const term = vscode.window.createTerminal({ name, shellPath: process.execPath, shellArgs: [CLI, ...args], env: { ELECTRON_RUN_AS_NODE: '1' } });
+  const term = vscode.window.createTerminal({ name, shellPath: process.execPath, shellArgs: [CLI, ...args, '--pause'], env: { ELECTRON_RUN_AS_NODE: '1' } });
   term.show();
   return term;
 }
@@ -407,6 +408,11 @@ exports.activate = (ctx) => {
     }
   });
   if (vscode.Uri.joinPath && ctx.extensionUri) participant.iconPath = vscode.Uri.joinPath(ctx.extensionUri, 'icon.png');
+  // A model of our own, so chat requests (and @fuseway) work without a GitHub sign-in. See model.js.
+  if (vscode.lm?.registerLanguageModelChatProvider) {
+    ctx.subscriptions.push(vscode.lm.registerLanguageModelChatProvider('fuseway', Lm.provider(vscode, {
+      settings: () => vscode.workspace.getConfiguration('fuseway'), cwd: () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || os.homedir() })));
+  }
   participant.onDidReceiveFeedback((e) => {
     const m = e.result?.metadata;
     if (!m?.attempt && !m?.decisionId) return;

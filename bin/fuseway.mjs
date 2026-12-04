@@ -510,7 +510,7 @@ async function connect(args) {
   }
   console.log('');
   await doctor({ flags: {} });
-  console.log('\nYou can close this terminal and ask @fuseway in the chat.');
+  console.log('\nNext: ask @fuseway in the chat.');
 }
 
 async function checks() {
@@ -592,7 +592,7 @@ function parse(argv) {
     const a = argv[i];
     if (!a.startsWith('--')) { out.positional.push(a); continue; }
     const [k, v] = a.slice(2).split('=');
-    out.flags[k] = v ?? (argv[i + 1] && !argv[i + 1].startsWith('--') && !['recommend', 'no-pstack', 'json', 'install', 'yes', 'dry-run'].includes(k) ? argv[++i] : true);
+    out.flags[k] = v ?? (argv[i + 1] && !argv[i + 1].startsWith('--') && !['recommend', 'no-pstack', 'json', 'install', 'yes', 'dry-run', 'pause'].includes(k) ? argv[++i] : true);
   }
   return out;
 }
@@ -621,5 +621,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     console.log(read(fileURLToPath(import.meta.url)).split('\n').slice(1).filter((l, i, a) => a.slice(0, i + 1).every((x) => x.startsWith('//'))).map((l) => l.replace(/^\/\/ ?/, '')).join('\n'));
     process.exit(cmd ? 2 : 0);
   }
-  try { await commands[cmd](parse(rest)); } catch (e) { console.error(`fuseway ${cmd}: ${e.message}`); process.exit(1); }
+  const args = parse(rest);
+  let failed = false;
+  try { await commands[cmd](args); } catch (e) { console.error(`fuseway ${cmd}: ${e.message}`); failed = true; }
+  // The extension runs setup in a terminal that closes when this process exits; --pause keeps the result readable.
+  if (args.flags.pause) {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    await rl.question('\nPress Enter to close this terminal.');
+    rl.close();
+  }
+  if (failed) process.exit(1);
 }

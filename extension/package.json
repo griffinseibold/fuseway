@@ -263,6 +263,12 @@
         "title": "Add to This Repo",
         "category": "Fuseway"
       }
+    ],
+    "languageModelChatProviders": [
+      {
+        "vendor": "fuseway",
+        "displayName": "Fuseway"
+      }
     ]
   }
 }
