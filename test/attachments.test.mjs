@@ -27,12 +27,10 @@ function chat(references, classify) {
     chat: { createChatParticipant: (_id, cb) => { callback = cb; return { onDidReceiveFeedback() {} }; } },
     commands: { registerCommand: () => ({}) }, ChatRequestTurn: class {}, ChatResponseTurn: class {}, Uri, ChatResultFeedbackKind: { Helpful: 1 },
   };
-  const L = { POLICY: { defaultRouter: 'cascade' }, load: () => [], currentRouter: () => ({ key: 'cascade@q' }), routerName: () => 'cascade', routerKey: (n) => `${n}@q`,
-    append() {}, outcomeFromNextTurn: () => null, newId: () => 'id', reconsider: () => ({ switched: false }), tick: async () => {} };
   const r = { ...R, localConfig: () => ({ model: 'q' }), readLimits: () => ({}),
-    classifyWith: classify || (async (_name, ctx) => ({ ...(R.applyRules(ctx) || { tier: 'local', trail: [] }), ms: 1 })),
+    classify: classify || (async (ctx) => R.applyRules(ctx) || { tier: 'local', trail: [] }),
     run: async (backend, opts) => { calls.push({ backend, opts }); return { text: 'done', model: 'm', inTok: 1, outTok: 1, ms: 1 }; } };
-  const extension = load('extension/extension.js', { vscode, './router': r, './learner': L }, { setTimeout: () => 1, clearTimeout() {} });
+  const extension = load('extension/extension.js', { vscode, './router': r }, { setTimeout: () => 1, clearTimeout() {} });
   extension.activate({ subscriptions: [], globalState: { get: () => true } });
   const execute = () => callback({ prompt: 'what does this say?', references: references(Uri) }, { history: [] }, { markdown() {}, progress() {} },
     { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) });
@@ -50,7 +48,7 @@ test('an uploaded PDF is saved, named in the prompt, readable by Claude, and rou
   assert.ok(saved, opts.prompt);
   assert.deepEqual(readFileSync(saved), pdf);
   assert.deepEqual(opts.addDirs, [dirname(saved)]);
-  assert.match(opts.prompt, /^You are the Explainer\.[^\n]*\n\nRequest: what does this say\?\n\nThe user attached this file/);
+  assert.match(opts.prompt, /^what does this say\?\n\nThe user attached this file/);
 });
 
 test('workspace files are named by absolute path without extra directories; instruction files are skipped', async () => {
@@ -71,7 +69,7 @@ test('the file open in the editor is mentioned, not attached, and does not count
   const c = chat((Uri) => [
     { id: 'file:///home/u/Downloads/Agensi%20x%20Griffin.pdf', name: 'Agensi x Griffin.pdf', value: new Uri('/home/u/Downloads/Agensi x Griffin.pdf') },
     { id: 'vscode.implicit.file', name: 'file:settings.local.json', value: new Uri('/repo/.claude/settings.local.json') },
-  ], async (_name, ctx) => { seen = ctx; return { ...(R.applyRules(ctx) || { tier: 'local', trail: [] }), ms: 1 }; });
+  ], async (ctx) => { seen = ctx; return R.applyRules(ctx) || { tier: 'local', trail: [] }; });
   await c.execute();
   const { backend, opts } = c.calls[0];
   assert.equal(backend, 'claude');
@@ -84,7 +82,7 @@ test('the file open in the editor is mentioned, not attached, and does not count
 test('no attachments adds nothing after the request', async () => {
   const c = chat(() => []);
   await c.execute();
-  assert.match(c.calls[0].opts.prompt, /\n\nRequest: what does this say\?$/);
+  assert.equal(c.calls[0].opts.prompt, 'what does this say?');
 });
 
 test('PDF and image rule pins Claude; text files keep normal routing', () => {

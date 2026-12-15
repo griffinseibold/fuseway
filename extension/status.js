@@ -19,7 +19,7 @@ function provider(name, w, isInstalled, now) {
 }
 
 // { text, tooltip, warning }: text for the status bar (with a codicon), tooltip as Markdown.
-function summary({ limits = {}, installed = {}, mode = 'roles', local = null, useLocalModel = true, now = Date.now() } = {}) {
+function summary({ limits = {}, installed = {}, mode = 'subscriptions', local = null, useLocalModel = true, now = Date.now() } = {}) {
   const claude = provider('Claude', limits.claude, installed.claude, now);
   const codex = provider('Codex', limits.codex, installed.codex, now);
   if (!installed.claude && !installed.codex) {
@@ -28,8 +28,8 @@ function summary({ limits = {}, installed = {}, mode = 'roles', local = null, us
   }
   const shorts = [claude.short, codex.short].filter(Boolean);
   const routing = mode === 'local-first' ? `Local model first (${local?.model || 'configured'}), then Claude or Codex by what's left`
-    : local && !useLocalModel ? 'By role, Claude or Codex by what\'s left. The local model is turned off.'
-      : 'By role, Claude or Codex by what\'s left. No local model set up.';
+    : local && !useLocalModel ? 'Claude or Codex by what\'s left. The local model is turned off.'
+      : 'Claude or Codex by what\'s left. No local model set up.';
   return {
     warning: false,
     text: `$(arrow-swap) ${shorts.join(' · ')}${mode === 'local-first' ? ' · local' : ''}`,

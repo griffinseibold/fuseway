@@ -72,12 +72,10 @@ async function chat(root, { command, tier = 'local' } = {}) {
     chat: { createChatParticipant: (_id, cb) => { callback = cb; return { onDidReceiveFeedback() {} }; } },
     commands: { registerCommand: () => ({}) }, ChatRequestTurn: class {}, ChatResponseTurn: class {}, Uri: class {}, ChatResultFeedbackKind: { Helpful: 1 },
   };
-  const L = { POLICY: { defaultRouter: 'cascade' }, load: () => [], currentRouter: () => ({ key: 'cascade@q' }), routerName: () => 'cascade', routerKey: (n) => `${n}@q`,
-    append() {}, outcomeFromNextTurn: () => null, newId: () => 'id', reconsider: () => ({ switched: false }), tick: async () => {} };
   const r = { ...R, localConfig: () => ({ model: 'q' }), readLimits: () => ({}),
-    classifyWith: async () => ({ tier, trail: [], ms: 1 }),
+    classify: async () => ({ tier, trail: [] }),
     run: async (backend, opts) => { calls.push({ backend, opts }); return { text: 'done', model: 'm', inTok: 1, outTok: 1, ms: 1 }; } };
-  const extension = load('extension/extension.js', { vscode, './router': r, './learner': L }, { setTimeout: () => 1, clearTimeout() {} });
+  const extension = load('extension/extension.js', { vscode, './router': r }, { setTimeout: () => 1, clearTimeout() {} });
   extension.activate({ subscriptions: [], globalState: { get: () => true } });
   const replies = [];
   await callback({ command, prompt: 'give me a second opinion on this design', references: [] }, { history: [] }, { markdown: (s) => replies.push(s), progress() {} },
@@ -87,7 +85,7 @@ async function chat(root, { command, tier = 'local' } = {}) {
 
 test('a frontier skill raises a local route and its playbook reaches the agent', async () => {
   const { calls, reply } = await chat(repoWith(['interrogate']));
-  assert.equal(calls[0].backend, 'claude');
+  assert.ok(['claude', 'codex'].includes(calls[0].backend), calls[0].backend);
   assert.match(calls[0].opts.prompt, /follow it\.$/);
   assert.match(reply, /skill: interrogate/);
 });
@@ -98,8 +96,8 @@ test('a forced backend keeps its choice but still gets the skill', async () => {
   assert.match(calls[0].opts.prompt, /interrogate/);
 });
 
-test('without the skill installed, routing is unchanged and only the role is added', async () => {
+test('without the skill installed, routing is unchanged and the prompt is the request', async () => {
   const { calls } = await chat(repoWith([]));
   assert.equal(calls[0].backend, 'local');
-  assert.match(calls[0].opts.prompt, /^You are the Reviewer\.[^\n]*\n\nRequest: give me a second opinion on this design$/);
+  assert.equal(calls[0].opts.prompt, 'give me a second opinion on this design');
 });

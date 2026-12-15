@@ -1,5 +1,5 @@
 {
-  "_comment": "Routing rules for @fuseway. frontier: needs Claude or Codex. local: the local model can do it. Keywords match whole words; one ending in * is a stem (\"migrat*\" matches \"migration\"); only frontier keywords decide without a model, so keep them to words that nearly always mean risk (a topic word like \"backup\" is not one). Every rule's description is also shown to the local model, which reports which rules a request is related to, even loosely. A repo adds rules or disables these in .agents/routing.json.",
+  "_comment": "Routing rules for @fuseway. frontier: needs Claude or Codex. local: the local model can do it. Keywords match whole words; one ending in * is a stem (\"migrat*\" matches \"migration\"); only frontier keywords decide without a model, so keep them to words that nearly always mean risk (a topic word like \"backup\" is not one). Every rule's description is also shown to the local model, which reports which rules a request is related to, even loosely. A repo adds rules or disables these in .agents/routing.json. power \"top\" on a frontier rule means a request that matches it (or one of its keywords) gets the top model: Claude Opus or Codex at high effort; other frontier work gets Sonnet or Codex at medium.",
   "rules": [
     {
       "id": "authentication",
@@ -14,7 +14,8 @@
         "mfa",
         "2fa"
       ],
-      "example": "let users sign in with their Google account"
+      "example": "let users sign in with their Google account",
+      "power": "top"
     },
     {
       "id": "authorization",
@@ -26,7 +27,8 @@
         "rbac",
         "access control"
       ],
-      "example": "can someone read another user's invoice by changing the id in the URL?"
+      "example": "can someone read another user's invoice by changing the id in the URL?",
+      "power": "top"
     },
     {
       "id": "secrets",
@@ -39,7 +41,8 @@
         "api key",
         "access token"
       ],
-      "example": "rotate the Stripe key without downtime"
+      "example": "rotate the Stripe key without downtime",
+      "power": "top"
     },
     {
       "id": "cryptography",
@@ -52,7 +55,8 @@
         "tls",
         "signature verif"
       ],
-      "example": "store these tokens so a database dump doesn't leak them"
+      "example": "store these tokens so a database dump doesn't leak them",
+      "power": "top"
     },
     {
       "id": "untrusted-input",
@@ -65,7 +69,8 @@
         "sanitiz*",
         "path traversal"
       ],
-      "example": "the search box puts user text straight into the SQL"
+      "example": "the search box puts user text straight into the SQL",
+      "power": "top"
     },
     {
       "id": "security-review",
@@ -77,7 +82,8 @@
         "cve*",
         "threat model"
       ],
-      "example": "npm audit shows a critical advisory in a transitive dependency"
+      "example": "npm audit shows a critical advisory in a transitive dependency",
+      "power": "top"
     },
     {
       "id": "privacy",
@@ -126,7 +132,8 @@
         "data loss",
         "delete all"
       ],
-      "example": "clean out the orders older than 2019"
+      "example": "clean out the orders older than 2019",
+      "power": "top"
     },
     {
       "id": "data-integrity",
@@ -138,7 +145,8 @@
         "double charge",
         "transaction*"
       ],
-      "example": "the nightly job sometimes processes the same order twice"
+      "example": "the nightly job sometimes processes the same order twice",
+      "power": "top"
     },
     {
       "id": "query-performance",
@@ -169,7 +177,8 @@
         "architect",
         "system design"
       ],
-      "example": "how should notifications work across email, push and SMS?"
+      "example": "how should notifications work across email, push and SMS?",
+      "power": "top"
     },
     {
       "id": "api-contract",
@@ -251,7 +260,8 @@
         "no idea why",
         "can't figure out why"
       ],
-      "example": "the export button works for me but not for my coworker"
+      "example": "the export button works for me but not for my coworker",
+      "power": "top"
     },
     {
       "id": "intermittent",
@@ -263,7 +273,8 @@
         "sometimes fails",
         "randomly fails"
       ],
-      "example": "CI fails maybe one run in ten"
+      "example": "CI fails maybe one run in ten",
+      "power": "top"
     },
     {
       "id": "concurrency",
@@ -276,7 +287,8 @@
         "thread-safe",
         "mutex"
       ],
-      "example": "two requests at once can both grab the last seat"
+      "example": "two requests at once can both grab the last seat",
+      "power": "top"
     },
     {
       "id": "resource-performance",
@@ -303,7 +315,8 @@
         "postmortem*",
         "prod is down"
       ],
-      "example": "the site is returning 502s for everyone"
+      "example": "the site is returning 502s for everyone",
+      "power": "top"
     },
     {
       "id": "regression",
@@ -325,7 +338,8 @@
         "between services",
         "upstream timeout"
       ],
-      "example": "the payment service times out only when called from the API gateway"
+      "example": "the payment service times out only when called from the API gateway",
+      "power": "top"
     },
     {
       "id": "time-and-dates",
@@ -522,7 +536,8 @@
         "kernel*",
         "memory corruption"
       ],
-      "example": "the native module crashes the process on exit"
+      "example": "the native module crashes the process on exit",
+      "power": "top"
     },
     {
       "id": "build-toolchain",

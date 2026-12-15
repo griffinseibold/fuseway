@@ -18,9 +18,6 @@ function load(file, overrides = {}, globals = {}) {
     process, Buffer, AbortController, AbortSignal, fetch, setTimeout, clearTimeout, ...globals }, { filename });
   return module.exports;
 }
-function learner() {
-  return load('extension/learner.js', {}, { process: { ...process, env: { ...process.env, FUSEWAY_LEARNING_LOG: join(scratch, `${Math.random()}.jsonl`) } } });
-}
 function router(fetchImpl, childProcess) {
   const config = join(scratch, `${Math.random()}.json`);
   writeFileSync(config, JSON.stringify({ url: 'http://local.invalid', model: 'requested-local' }));
@@ -100,61 +97,10 @@ test('version and status answer from installation metadata without claiming remo
   assert.match(r.statusMarkdown('/repo'), /requested-local/);
 });
 
-test('moving on and backend comparison do not teach success or failure', () => {
-  const L = learner(), prev = { decisionId: 'd', backend: 'local' };
-  assert.equal(L.outcomeFromNextTurn(prev, 'What next?'), null);
-  assert.equal(L.outcomeFromNextTurn(prev, 'Review it', 'codex'), null);
-  assert.equal(L.outcomeFromNextTurn(prev, 'that worked!'), 'success');
-  const events = [{ type: 'decision', id: 'd', ts: Date.now(), local: true, routers: { a: 'local' } },
-    { type: 'outcome', id: 'd', outcome: 'success', reason: 'next message' }];
-  assert.equal(L.decisions(events)[0].label, null);
-  assert.equal(L.labelFor({ escalated: true, local: false }, undefined), null);
-});
-
-test('background replay uses full saved context and ignores legacy truncated decisions', async () => {
-  const L = learner();
-  const context = R.routingSnapshot({ prompt: 'x'.repeat(800), turns: [{ user: 'prior question', meta: { backend: 'local' } }],
-    files: [{ path: 'test.js', bytes: 10 }], rules: { ...R.loadRules(), maxLocalFiles: 5 }, localContext: 9999 });
-  L.append({ type: 'decision', id: 'old', prompt: 'truncated', localModel: 'q', routers: {} });
-  L.append({ type: 'decision', id: 'new', prompt: context.prompt, context, localModel: 'q', routers: { 'cascade@q': 'local' } });
-  let input;
-  await L.tick({ classifyWith: async (_name, ctx) => { input = ctx; return { tier: 'local', ms: 1, paidTokens: 0 }; },
-    localModel: 'q', offline: () => false, budget: 0, maxJobs: 1,
-    ctx: () => assert.fail('live context must not replace the saved snapshot') });
-  assert.equal(input.prompt.length, 800);
-  assert.equal(input.turns[0].user, 'prior question');
-  assert.equal(input.files[0].path, 'test.js');
-  assert.equal(input.rules.maxLocalFiles, 5);
-  assert.equal(input.localContext, 9999);
-  assert.equal(L.load().filter((e) => e.type === 'router' && e.id === 'old').length, 0);
-});
-
-test('in-flight background work receives cancellation and records no interrupted result', async () => {
-  const L = learner(), ac = new AbortController();
-  let called = false;
-  await L.tick({ classifyWith: async (_name, ctx) => { called = true; assert.equal(ctx.signal, ac.signal); ac.abort(); throw new Error('interrupted'); },
-    localModel: 'q', offline: () => false, budget: 0, signal: ac.signal });
-  assert.equal(called, true);
-  assert.equal(L.load().length, 0);
-});
-
-test('model calls are visible before feedback and success uses only judged calls', () => {
-  const L = learner(), ts = Date.now();
-  const events = [{ type: 'agent', attempt: 'a', agent: 'codex:actual:medium:agent', ts, in: 10, out: 2, ms: 40 },
-    { type: 'agent', attempt: 'b', agent: 'codex:actual:medium:agent', ts, in: 20, out: 4, ms: 60 }];
-  let score = L.agentScores(events)['codex:actual:medium:agent'];
-  assert.equal(score.n, 2); assert.equal(score.judged, 0); assert.equal(score.success, null);
-  events.push({ type: 'agent', attempt: 'a', agent: 'codex:actual:medium:agent', ts, outcome: 'success', explicit: true });
-  score = L.agentScores(events)['codex:actual:medium:agent'];
-  assert.equal(score.n, 2); assert.equal(score.judged, 1); assert.equal(score.success, 1);
-  assert.equal(score.tokensPerCall, 18);
-  assert.match(L.statsMarkdown(events, 'q'), /codex:actual:medium:agent/);
-});
-
 function extensionHarness({ classify, run, history = [], command, prompt = 'Write a docstring' } = {}) {
-  let callback, timer, cancel;
-  const events = [], replies = [], calls = [];
-  const config = { get: (key, fallback) => key === 'learning.enabled' ? true : fallback };
+  let callback, cancel;
+  const replies = [], calls = [];
+  const config = { get: (_key, fallback) => fallback };
   const vscode = {
     workspace: { getConfiguration: () => config, workspaceFolders: [{ uri: { fsPath: '/repo' } }], asRelativePath: () => 'file.js' },
     window: { createOutputChannel: () => ({ appendLine() {}, append() {}, show() {} }), setStatusBarMessage() {} },
@@ -162,27 +108,24 @@ function extensionHarness({ classify, run, history = [], command, prompt = 'Writ
     commands: { registerCommand: () => ({}) },
     ChatRequestTurn: class {}, ChatResponseTurn: class {}, Uri: class {}, ChatResultFeedbackKind: { Helpful: 1 },
   };
-  const L = { POLICY: { defaultRouter: 'cascade' }, load: () => [], currentRouter: () => ({ key: 'cascade@q' }), routerName: () => 'cascade',
-    routerKey: (name) => `${name}@q`, newId: (() => { let n = 0; return () => String(++n); })(), append: (e) => events.push(e),
-    outcomeFromNextTurn: () => null, reconsider: () => ({ switched: false }), tick: async () => {}, statsMarkdown: () => '' };
   const r = { ...R, localConfig: () => ({ model: 'q' }), readLimits: () => ({}),
-    classifyWith: classify || (async (_name, ctx) => { calls.push(['classify', ctx]); return { tier: 'local', trail: ['test route'], paidTokens: 0, localTokens: 4, ms: 1 }; }),
+    classify: classify || (async (ctx) => { calls.push(['classify', ctx]); return { tier: 'local', trail: ['test route'] }; }),
     run: run || (async (backend, opts) => { calls.push(['run', backend, opts]); return { text: 'done', sessionId: null, model: 'exact-model', effort: 'medium', inTok: 20, outTok: 3, ms: 2 }; }),
     versionMarkdown: () => 'installed build', statusMarkdown: () => 'configured model' };
   const spawn = () => {
     const child = new EventEmitter(); child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
     queueMicrotask(() => { child.stdout.emit('data', '[]'); child.emit('close', 0); }); return child;
   };
-  const extension = load('extension/extension.js', { vscode, './router': r, './learner': L, child_process: { spawn } }, {
-    setTimeout: (fn) => { timer = fn; return 1; }, clearTimeout: () => {},
+  const extension = load('extension/extension.js', { vscode, './router': r, child_process: { spawn } }, {
+    setTimeout: () => 1, clearTimeout: () => {},
   });
   extension.activate({ subscriptions: [], globalState: { get: () => false } });
   const token = { isCancellationRequested: false, onCancellationRequested: (fn) => { cancel = () => { token.isCancellationRequested = true; fn(); }; return { dispose() {} }; } };
   const execute = () => callback({ command, prompt, references: [] }, { history }, { markdown: (value) => replies.push(value), progress() {} }, token);
-  return { execute, cancel: () => cancel(), events, replies, calls, getTimer: () => timer, learner: L };
+  return { execute, cancel: () => cancel(), replies, calls };
 }
 
-test('chat version bypasses agents; completed calls and actual model appear without feedback', async () => {
+test('chat version bypasses agents; replies name the actual model', async () => {
   const version = extensionHarness({ command: 'version' });
   await version.execute();
   assert.deepEqual(version.replies, ['installed build']);
@@ -190,18 +133,13 @@ test('chat version bypasses agents; completed calls and actual model appear with
   const chat = extensionHarness();
   await chat.execute();
   assert.match(chat.replies.join(''), /Local model \(exact-model · medium effort\)/);
-  assert.equal(chat.events.filter((e) => e.type === 'agent').length, 1);
-  const decision = chat.events.find((e) => e.type === 'decision');
-  assert.equal(decision.context.prompt, 'Write a docstring');
-  const task = chat.events.find((e) => e.type === 'task');
-  assert.equal(task.completed, true);
-  assert.equal(task.localTokens, 27, 'includes local classifier and execution');
+  assert.equal(chat.calls.find((c) => c[0] === 'classify')[1].prompt, 'Write a docstring');
 });
 
 test('chat cancellation during routing does not execute an agent', async () => {
   let ctx, entered;
   const routing = new Promise((resolve) => { entered = resolve; });
-  const chat = extensionHarness({ classify: async (_name, input) => {
+  const chat = extensionHarness({ classify: async (input) => {
     ctx = input;
     entered();
     return new Promise((_resolve, reject) => input.signal.addEventListener('abort', () => reject(new Error('cancelled'))));
@@ -213,20 +151,6 @@ test('chat cancellation during routing does not execute an agent', async () => {
   assert.equal(ctx.signal.aborted, true);
   assert.equal(chat.calls.filter((c) => c[0] === 'run').length, 0);
   assert.match(chat.replies.join(''), /cancelled/);
-});
-
-test('incoming chat cancels in-flight background inference', async () => {
-  const chat = extensionHarness();
-  await chat.execute();
-  let backgroundSignal;
-  chat.learner.tick = async ({ signal }) => {
-    backgroundSignal = signal;
-    return new Promise((done) => signal.addEventListener('abort', done));
-  };
-  const pending = chat.getTimer()();
-  await chat.execute();
-  await pending;
-  assert.equal(backgroundSignal.aborted, true);
 });
 
 test('CLI execution reports actual session model and effort instead of requested defaults', async () => {

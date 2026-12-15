@@ -72,7 +72,10 @@ async function runArm(arm) {
       let route = null;
       if (arm === 'frontier') attempts.push(await attempt(frontier, task, dir, prompt, effort));
       else {
-        route = await r.classifyWith('cascade', { prompt, rules, localContext });
+        let paidTokens = 0;
+        route = await r.classify({ prompt, rules, localContext }, { qwen: r.askQwen, log: () => {},
+          haiku: async (...a) => { const h = await r.askHaiku(...a); paidTokens += h.tokens || 0; return h; } });
+        route.paidTokens = paidTokens;
         if (route.tier === 'local') {
           attempts.push(await attempt('local', task, dir, prompt, effort));
           if (!attempts[0].pass) {

@@ -124,10 +124,10 @@ test('the shipped catalog is well formed', () => {
   for (const x of cat) assert.ok(['local', 'frontier'].includes(x.route) && x.description, x.id);
 });
 
-test('frontier work goes to the subscription with more headroom left after its reserve', () => {
+test('frontier work goes to the subscription with more room left after its reserve and the task', () => {
   const w = (used, extra = {}) => ({ used, resetsAt: inAnHour, blocked: false, ...extra });
   const none = { claude: 0, codex: 0 };
-  const pick = (limits, prefer = 'balance', reserve = none) => r.pickFrontier(limits, prefer, NOW, reserve).backend;
+  const pick = (limits, prefer = 'balance', reserve = none) => r.pickFrontier(limits, { prefer, now: NOW, reserve }).backend;
   assert.equal(pick({ claude: w(0.8), codex: w(0.3) }), 'codex');
   assert.equal(pick({ claude: w(0.2), codex: w(0.3) }), 'claude');
   assert.equal(pick({ claude: w(0.2, { weekUsed: 0.9 }), codex: w(0.3) }), 'codex', 'the weekly window counts too');
@@ -136,10 +136,52 @@ test('frontier work goes to the subscription with more headroom left after its r
   assert.equal(pick({ claude: w(0.4), codex: w(0.1) }, 'claude'), 'claude');
   const expired = { used: 0.99, resetsAt: NOW / 1000 - 60, blocked: true };
   assert.equal(pick({ claude: expired, codex: w(0.5) }), 'claude', 'a 5-hour window that already reset is full again');
-  assert.equal(pick({}), 'claude', 'no data: Claude');
-  assert.equal(pick({ claude: w(0.3), codex: w(0.5) }, 'balance', { claude: 0.2, codex: 0 }), 'claude', '70% left minus a 20% reserve still beats 50%');
+  assert.equal(pick({}), 'codex', 'no data: the subscription whose task costs less of its window');
+  assert.equal(pick({}, 'balance', { claude: 0.2, codex: 0 }), 'codex', 'no data: Claude keeps its reserve');
+  assert.equal(pick({ claude: w(0.25), codex: w(0.5) }, 'balance', { claude: 0.2, codex: 0 }), 'claude', '75% left minus a 20% reserve still beats 50%');
   assert.equal(pick({ claude: w(0.65), codex: w(0.5) }, 'balance', { claude: 0.2, codex: 0 }), 'codex', 'the reserve keeps the rest of Claude for you');
   assert.equal(pick({ claude: w(0.85), codex: w(0.97) }, 'claude', { claude: 0.2, codex: 0 }), 'codex', 'the reserve holds even when both are nearly out');
+});
+
+test('top work needs room for a top task; without it, it tries the other subscription, then the standard model', () => {
+  const w = (used) => ({ used, resetsAt: inAnHour, blocked: false });
+  const costs = { claude: { standard: 0.03, top: 0.07 }, codex: { standard: 0.02, top: 0.05 } };
+  const pick = (limits, power, prefer = 'balance') => r.pickFrontier(limits, { power, prefer, now: NOW, reserve: { claude: 0, codex: 0 }, costs });
+  const both = { claude: w(0.5), codex: w(0.2) };
+  assert.deepEqual(pick(both, 'top', 'codex'), { ...pick(both, 'top', 'codex'), backend: 'codex', power: 'top' });
+  const codexLow = pick({ claude: w(0.5), codex: w(0.96) }, 'top', 'codex');
+  assert.deepEqual([codexLow.backend, codexLow.power], ['claude', 'top'], '4% of Codex will not cover a ~5% top task');
+  assert.match(codexLow.why, /Codex can't cover a top task \(~5%\)/);
+  const tight = pick({ claude: w(0.95), codex: w(0.97) }, 'top');
+  assert.deepEqual([tight.backend, tight.power], ['claude', 'standard'], 'neither fits top: the standard model where it fits');
+  assert.match(tight.why, /no room for the top model/);
+  const out = pick({ claude: w(0.99), codex: w(0.995) }, 'top');
+  assert.deepEqual([out.backend, out.power], ['claude', 'standard']);
+  assert.match(out.why, /both nearly out/);
+  assert.equal(r.pickFrontier({}, { installed: { claude: false, codex: true } }).backend, 'codex', 'only installed subscriptions count');
+  assert.throws(() => r.pickFrontier({}, { installed: {} }), /no agent CLI/);
+});
+
+test('a top-power rule, matched or by keyword, asks for the top model; other frontier work is standard', () => {
+  const rules = r.loadRules();
+  assert.equal(r.needPower('fix the deadlock in the worker pool', rules).power, 'top');
+  assert.equal(r.needPower('speed up this query', rules, ['security-review']).power, 'top');
+  assert.equal(r.needPower('speed up this query', rules, ['query-performance']).power, 'standard');
+  assert.equal(r.needPower('rename this variable', rules).power, 'standard');
+  assert.deepEqual(r.powerOptions('claude', 'top'), { claudeModel: 'opus' });
+  assert.deepEqual(r.powerOptions('codex', 'standard'), { codexEffort: 'medium' });
+});
+
+test('task cost estimates come from this machine\'s log once there are enough samples', () => {
+  const e = (backend, quota, extra) => JSON.stringify({ ok: true, backend, quota, ...extra });
+  assert.deepEqual(r.taskCosts([]), r.DEFAULT_COST);
+  const log = [0.02, 0.04, 0.06, 0.1].map((q) => e('claude', q, { model: 'claude-opus-5-5' }))
+    .concat([0, 0, 0].map((q) => e('codex', q, { power: 'standard' })), [e('codex', 0.3, { effort: 'high' })], [JSON.stringify({ ok: false, backend: 'claude', quota: 1, power: 'top' })]);
+  const c = r.taskCosts(log);
+  assert.equal(c.claude.top, 0.1, '75th percentile of the Opus calls, older entries inferred from the model');
+  assert.equal(c.codex.standard, 0.01, 'never below 1%');
+  assert.equal(c.codex.top, r.DEFAULT_COST.codex.top, 'one sample is too few');
+  assert.equal(c.claude.standard, r.DEFAULT_COST.claude.standard);
 });
 
 test('reads the windows both CLIs report', () => {

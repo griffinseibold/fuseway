@@ -6,12 +6,11 @@
 // Chosen directly in the picker, it answers read-only through whichever subscription has room. It doesn't call
 // VS Code's tools: for edits, use @fuseway.
 const r = require('./router');
-const Ro = require('./roles');
 
 const INFO = {
   id: 'fuseway', name: 'Fuseway', family: 'fuseway', version: '1',
   detail: 'Claude Code or Codex, by what is left',
-  tooltip: 'Answers through Claude Code or Codex on your own plan, read-only. Use @fuseway to plan, build, debug and review.',
+  tooltip: 'Answers through Claude Code or Codex on your own plan, read-only. Use @fuseway to make changes.',
   // toolCalling: the agent CLIs read files and run commands with their own tools. VS Code lists only tool-calling
   // models in Agent mode (its default), and without one there @fuseway can't run. VS Code's own tools go unused.
   maxInputTokens: 200000, maxOutputTokens: 32000, capabilities: { imageInput: false, toolCalling: true },
@@ -32,7 +31,7 @@ function provider(vscode, { settings, cwd }) {
       const installed = r.installed();
       if (!installed.claude && !installed.codex) return say('Fuseway answers through Claude Code or Codex, and neither is set up yet. Run **Fuseway: Connect Claude or Codex**, then ask again.');
       const c = settings();
-      const pick = Ro.pickBackend({ prefer: 'balance' }, { limits: r.readLimits(), installed, frontier: c.get('frontier', 'balance'),
+      const pick = r.pickFrontier(r.readLimits(), { installed, prefer: c.get('frontier', 'balance'), costs: r.taskCosts(),
         reserve: { claude: c.get('claudeReserve', 0.2), codex: c.get('codexReserve', 0) } });
       const controller = new AbortController();
       token?.onCancellationRequested?.(() => controller.abort());

@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- **Roles are removed.** No Planner, Builder, Debugger, Reviewer or Explainer, no `/plan`, `/build`, `/debug`, `/review`, `/explain`, and no `roles` key in `.agents/routing.json`. Every request can edit unless `fuseway.allowEdits` is off.
+- **Learning is removed.** `/stats`, the router scoreboard, background Haiku tests, `fuseway.learning.enabled` and `fuseway.learning.dailyPaidTokens` are gone.
+- **Local or subscription is decided as before.** Rules first, then the local model, with Haiku as tiebreaker.
+- **New: model power.** Fifteen kinds of frontier work (security, secrets, auth, destructive data, data integrity, system design, bugs of unknown cause, flaky, concurrent and distributed bugs, incidents, low-level systems) get the top model: Claude Opus or Codex at high effort. Other subscription work gets Sonnet or Codex at medium. Rules carry `"power": "top"` in `rules.json`, and a repo can mark its own rules the same way in `.agents/routing.json`.
+- **New: room left decides.** A subscription is picked only if its room left after the reserve covers what a task at that power usually costs there, measured from the local usage log (75th percentile of the last 20 calls, defaults until there are 3). Top work tries the top model on both, then the standard one. Codex at 4% left won't take a top task that costs ~5% there; it goes to Claude Opus.
+- **Codex gets work first when there are no readings.** Claude keeps its 20% reserve.
+- **Follow-ups keep their power.** A follow-up runs on the same backend and model as the reply it follows, so the session resumes.
+
 ## 0.5.0
 
 First Marketplace release.

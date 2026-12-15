@@ -12,7 +12,7 @@ const require = createRequire(import.meta.url);
 const St = require('../extension/status.js');
 
 // The real chat handler with a fake vscode. settings: fuseway.* values; installed: which CLIs exist.
-async function chat(prompt, { command, settings = {}, installed = { claude: true, codex: true }, local = null, reply = {}, fail } = {}) {
+async function chat(prompt, { command, settings = {}, installed = { claude: true, codex: true }, local = null, reply = {}, fail, limits = {} } = {}) {
   let callback, statusItem;
   const calls = [], shown = [], buttons = [];
   const vscode = {
@@ -24,13 +24,12 @@ async function chat(prompt, { command, settings = {}, installed = { claude: true
     commands: { registerCommand: () => ({}) }, ChatRequestTurn: class {}, ChatResponseTurn: class {}, Uri: class {}, ChatResultFeedbackKind: { Helpful: 1 },
     StatusBarAlignment: { Right: 2 }, MarkdownString: class { constructor(v) { this.value = v; } }, ThemeColor: class { constructor(id) { this.id = id; } },
   };
-  const L = { ...require('../extension/learner.js'), append() {}, tick: async () => {} };
   const Rt = require('../extension/router.js');
-  const r = { ...Rt, localConfig: () => local, readLimits: () => ({}), installed: () => installed,
-    classifyWith: async () => ({ tier: 'local', trail: ['local'], paidTokens: 0, ms: 1 }),
+  const r = { ...Rt, localConfig: () => local, readLimits: () => limits, installed: () => installed,
+    classify: async () => ({ tier: 'local', trail: ['local'] }), taskCosts: () => Rt.DEFAULT_COST,
     run: async (backend, opts) => { calls.push({ backend, opts }); if (fail) throw new Rt.BackendError(fail, false); return { text: 'done', model: 'm', inTok: 1, outTok: 1, ms: 1, ...reply }; } };
   const filename = resolve('extension/extension.js'), module = { exports: {} }, localRequire = createRequire(filename);
-  const overrides = { vscode, './router': r, './learner': L };
+  const overrides = { vscode, './router': r };
   runInNewContext(readFileSync(filename, 'utf8'), { module, exports: module.exports, require: (id) => overrides[id] || localRequire(id), __dirname: resolve('extension'),
     process, Buffer, AbortController, AbortSignal, fetch, setTimeout: () => 1, clearTimeout() {} }, { filename });
   module.exports.activate({ subscriptions: [], globalState: { get: () => true } });
@@ -62,7 +61,7 @@ test('a signed-out CLI error offers the sign-in button; other errors do not', as
   assert.equal(other.buttons.length, 0);
 });
 
-test('useLocalModel off sends everything by role even with a local model set up', async () => {
+test('useLocalModel off sends everything to a subscription even with a local model set up', async () => {
   const local = { model: 'qwen', url: 'http://localhost:8080/v1', contextWindow: 65536 };
   const on = await chat('add a docstring to add()', { local });
   assert.equal(on.calls[0].backend, 'local');
@@ -72,16 +71,32 @@ test('useLocalModel off sends everything by role even with a local model set up'
   assert.doesNotMatch(off.statusItem.text, /local/);
 });
 
-test('model settings apply in every mode; empty means each role picks', async () => {
-  const byRole = await chat('plan the cache layer');
-  assert.equal(byRole.calls[0].opts.claudeModel, 'opus');
-  const pinned = await chat('plan the cache layer', { settings: { claudeModel: 'haiku' } });
+test('the power a request needs picks the model; a model setting applies to every request', async () => {
+  const claude = { frontier: 'claude' }, codex = { frontier: 'codex' };
+  const standard = await chat('plan the cache layer', { settings: claude });
+  assert.deepEqual([standard.calls[0].backend, standard.calls[0].opts.claudeModel, standard.calls[0].opts.power], ['claude', 'sonnet', 'standard']);
+  const top = await chat('fix the race condition in the job queue', { settings: claude });
+  assert.deepEqual([top.calls[0].opts.claudeModel, top.calls[0].opts.power], ['opus', 'top']);
+  const topCodex = await chat('fix the race condition in the job queue', { settings: codex });
+  assert.deepEqual([topCodex.calls[0].backend, topCodex.calls[0].opts.codexEffort], ['codex', 'high']);
+  const pinned = await chat('fix the race condition in the job queue', { settings: { ...claude, claudeModel: 'haiku' } });
   assert.equal(pinned.calls[0].opts.claudeModel, 'haiku');
-  const effort = await chat('the export test is failing', { settings: { codexEffort: 'low' } });
+  const effort = await chat('the export test is failing', { settings: { ...codex, codexEffort: 'low' } });
   assert.deepEqual([effort.calls[0].backend, effort.calls[0].opts.codexEffort], ['codex', 'low']);
-  const local = { model: 'qwen', url: 'http://localhost:8080/v1', contextWindow: 65536 };
-  const localFirst = await chat('add a docstring to add()', { local, settings: {}, installed: { claude: true, codex: true } });
-  assert.equal(localFirst.calls[0].opts.claudeModel, 'sonnet');
+  assert.match(top.shown, /concurrency needs the top model/);
+});
+
+test('top work goes to the subscription that can still cover it, and drops to standard when neither can', async () => {
+  const resetsAt = Date.now() / 1000 + 3600;
+  // Codex is preferred, but 5% left won't cover a top task there (~5% after its estimate), so Claude takes it.
+  const limits = { codex: { used: 0.96, resetsAt }, claude: { used: 0.3, resetsAt } };
+  const moved = await chat('fix the race condition in the job queue', { settings: { frontier: 'codex' }, limits });
+  assert.deepEqual([moved.calls[0].backend, moved.calls[0].opts.claudeModel], ['claude', 'opus']);
+  assert.match(moved.shown, /Codex can't cover a top task/);
+  const tight = { codex: { used: 0.97, resetsAt }, claude: { used: 0.78, resetsAt } };
+  const dropped = await chat('fix the race condition in the job queue', { limits: tight });
+  assert.deepEqual([dropped.calls[0].backend, dropped.calls[0].opts.power, dropped.calls[0].opts.claudeModel], ['codex', 'standard', undefined]);
+  assert.match(dropped.shown, /no room for the top model/);
 });
 
 test('commands Claude was not allowed to run are named in the reply', async () => {

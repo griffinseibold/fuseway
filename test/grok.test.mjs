@@ -9,7 +9,6 @@ import { EventEmitter } from 'node:events';
 
 const require = createRequire(import.meta.url);
 const R = require('../extension/router.js');
-const L = require('../extension/learner.js');
 const scratch = mkdtempSync(join(tmpdir(), 'fuseway-grok-test-'));
 function load(file, overrides = {}, globals = {}) {
   const filename = resolve(file), module = { exports: {} }, localRequire = createRequire(filename);
@@ -92,8 +91,6 @@ test('missing Grok spend and model data stay unknown', async () => {
   assert.equal(result.costUsd, undefined);
   assert.equal(result.usageIncomplete, true);
   assert.match(r.usageMarkdown(), /0 \+ unknown/);
-  const stats = L.statsMarkdown([{ type: 'agent', attempt: 'u', agent: 'grok:unknown:agent', ts: Date.now(), usageIncomplete: true }], 'q');
-  assert.match(stats, /grok:unknown:agent.*0 \+ unknown/);
 });
 
 test('partial or incomplete Grok cost is never reported as complete', () => {
@@ -128,8 +125,8 @@ test('missing Grok CLI explains setup and cancellation kills its process', async
 });
 
 test('Grok is selected explicitly, keeps continuations, and resumes only its own session', () => {
-  assert.equal(R.pickFrontier({}, 'grok').backend, 'grok');
-  assert.equal(R.pickFrontier({}).backend, 'claude');
+  assert.equal(R.pickFrontier({}, { prefer: 'grok' }).backend, 'grok');
+  assert.equal(R.pickFrontier({}, { costs: R.DEFAULT_COST }).backend, 'codex');
   const turns = [{ user: 'plan', assistant: 'a plan', meta: { backend: 'grok', sessionId: 'g1' } }];
   assert.equal(R.applyRules({ prompt: 'make it shorter', turns }).backend, 'grok');
   assert.equal(R.plan(turns, 'grok', 'continue').sessionId, 'g1');
@@ -147,12 +144,10 @@ function chatHarness({ command, preference = 'balance', run, classify, reserves 
     chat: { createChatParticipant: (_id, cb) => { callback = cb; return { onDidReceiveFeedback() {} }; } },
     commands: { registerCommand: () => ({}) }, ChatRequestTurn: class {}, ChatResponseTurn: class {}, Uri: class {}, ChatResultFeedbackKind: { Helpful: 1 },
   };
-  const L = { POLICY: { defaultRouter: 'cascade' }, load: () => [], currentRouter: () => ({ key: 'cascade@q' }), routerName: () => 'cascade', routerKey: (n) => `${n}@q`,
-    append: (e) => events.push(e), outcomeFromNextTurn: () => null, newId: (() => { let n = 0; return () => String(++n); })(), reconsider: () => ({ switched: false }), tick: async () => {} };
   const r = { ...R, localConfig: () => ({ model: 'q' }), readLimits: () => limits,
-    classifyWith: classify || (async () => ({ tier: 'frontier', trail: [], ms: 1 })),
+    classify: classify || (async () => ({ tier: 'frontier', trail: [] })),
     run: async (backend, opts) => { calls.push({ backend, opts }); return run ? run(backend, opts) : { text: 'done', model: 'grok-observed', sessionId: 'g1', inTok: 10, outTok: 2, ms: 3 }; } };
-  const extension = load('extension/extension.js', { vscode, './router': r, './learner': L }, { setTimeout: () => 1, clearTimeout() {} });
+  const extension = load('extension/extension.js', { vscode, './router': r }, { setTimeout: () => 1, clearTimeout() {} });
   extension.activate({ subscriptions: [], globalState: { get: () => true } });
   const execute = () => callback({ command, prompt: 'review', references: [] }, { history: [] }, { markdown: (s) => replies.push(s), progress() {} },
     { isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }) });
@@ -166,7 +161,6 @@ test('forced Grok bypasses routing, propagates model choice and reports its mode
   assert.equal(chat.calls[0].backend, 'grok');
   assert.equal(chat.calls[0].opts.grokModel, 'grok-requested');
   assert.match(chat.replies.join(''), /Grok \(grok-observed\)/);
-  assert.equal(chat.events.find((e) => e.type === 'agent').agent, 'grok:grok-observed:agent');
 });
 
 test('forced Grok errors never call another backend', async () => {
@@ -182,10 +176,10 @@ test('Grok preference uses Grok and quota failover returns to ordinary balanced 
     return { text: 'done', model: 'fallback-model', inTok: 1, outTok: 1, ms: 2 };
   } });
   await chat.execute();
-  assert.deepEqual(chat.calls.map((c) => c.backend), ['grok', 'claude']);
+  assert.deepEqual(chat.calls.map((c) => c.backend), ['grok', 'codex']);
   const balanced = chatHarness();
   await balanced.execute();
-  assert.equal(balanced.calls[0].backend, 'claude');
+  assert.equal(balanced.calls[0].backend, 'codex', 'Claude keeps its reserve, so with no readings Codex has more room');
 });
 
 

@@ -2,7 +2,7 @@
   "name": "fuseway",
   "publisher": "griffinseibold",
   "displayName": "Fuseway",
-  "description": "Use your Claude and ChatGPT plans as one coding team in VS Code chat. Each request gets a role and the model that suits it, and goes to whichever subscription has room left. No API keys or GitHub account; optional local model.",
+  "description": "Use your Claude and ChatGPT plans, and an optional local model, as one coding agent in VS Code chat. Each request goes to your local model when it can handle it, otherwise to whichever subscription has room left for a model as strong as the task needs. No API keys or GitHub account.",
   "version": "0.5.0",
   "license": "MIT",
   "preview": true,
@@ -74,29 +74,9 @@
         "id": "fuseway.router",
         "name": "fuseway",
         "fullName": "Fuseway",
-        "description": "Plans, builds, debugs, reviews or explains, each with the Claude or OpenAI model that suits it",
+        "description": "Sends each request to your local model or to the Claude or ChatGPT plan with room left for the model it needs",
         "isSticky": true,
         "commands": [
-          {
-            "name": "plan",
-            "description": "Planner: Design, architecture and plans, before any code (read-only)"
-          },
-          {
-            "name": "debug",
-            "description": "Debugger: Bugs, errors, failing tests and crashes"
-          },
-          {
-            "name": "review",
-            "description": "Reviewer: Code review, critique and second opinions (read-only)"
-          },
-          {
-            "name": "explain",
-            "description": "Explainer: Questions about how the code works (read-only)"
-          },
-          {
-            "name": "build",
-            "description": "Builder: Everything else: implement, change and fix"
-          },
           {
             "name": "local",
             "description": "Use the local model (free)"
@@ -116,10 +96,6 @@
           {
             "name": "usage",
             "description": "Show subscription windows and fuseway's recent calls"
-          },
-          {
-            "name": "stats",
-            "description": "How the routers and agents are scoring, and who decides now"
           },
           {
             "name": "version",
@@ -143,7 +119,7 @@
           "type": "boolean",
           "default": true,
           "order": 0,
-          "markdownDescription": "Send each request to your local model first when one is set up, and to Claude Code or Codex only when it needs them. Off: every request goes to Claude Code or Codex by role. Without a local model this does nothing. Set one up with **Fuseway: Set Up Local Model**, or toggle this from the Fuseway item in the status bar."
+          "markdownDescription": "Send each request to your local model first when one is set up and it can handle the request, and to Claude Code or Codex only when it needs them. Off: every request goes to Claude Code or Codex. Without a local model this does nothing. Set one up with **Fuseway: Set Up Local Model**, or toggle this from the Fuseway item in the status bar."
         },
         "fuseway.allowEdits": {
           "type": "boolean",
@@ -159,13 +135,13 @@
             "haiku"
           ],
           "enumDescriptions": [
-            "Each role picks (Opus plans, Haiku explains, Sonnet builds); Sonnet when routing local-first",
+            "By the power the request needs: Opus for top, Sonnet otherwise",
             "Always Sonnet",
             "Always Opus",
             "Always Haiku"
           ],
           "default": "",
-          "description": "Claude model for every request. Empty: each role picks its own."
+          "description": "Claude model for every request. Empty: Opus when the request needs the top model, Sonnet otherwise."
         },
         "fuseway.codexEffort": {
           "type": "string",
@@ -176,13 +152,13 @@
             "high"
           ],
           "enumDescriptions": [
-            "Each role picks (high to debug and review); medium when routing local-first",
+            "By the power the request needs: high for top, medium otherwise",
             "Always low",
             "Always medium",
             "Always high"
           ],
           "default": "",
-          "description": "Codex reasoning effort for every request. Empty: each role picks its own."
+          "description": "Codex reasoning effort for every request. Empty: high when the request needs the top model, medium otherwise."
         },
         "fuseway.frontier": {
           "type": "string",
@@ -193,14 +169,14 @@
             "grok"
           ],
           "default": "balance",
-          "markdownDescription": "Which subscription gets the work. **balance** (default): each role's preferred one, handing over to the other when it is out of room (counting its 5-hour and weekly windows, after the reserve). **claude** or **codex**: always prefer that one. **grok**: send work to Grok Build, whose quota Fuseway cannot see."
+          "markdownDescription": "Which subscription gets the work. **balance** (default): the one with the most room left after the task, among those whose room covers what such a task usually costs (counting the 5-hour and weekly windows, after the reserve). **claude** or **codex**: prefer that one whenever it has room. **grok**: send work to Grok Build, whose quota Fuseway cannot see."
         },
         "fuseway.claudeReserve": {
           "type": "number",
           "minimum": 0,
           "maximum": 0.9,
           "default": 0.2,
-          "description": "Share of Claude's 5-hour and weekly windows kept for your own Claude Code sessions. Headless calls share those windows with you; once only this much is left, @fuseway sends frontier work to Codex."
+          "description": "Share of Claude's 5-hour and weekly windows kept for your own Claude Code sessions. Headless calls share those windows with you; once what is left after this reserve won't cover a task, @fuseway sends it to Codex."
         },
         "fuseway.codexReserve": {
           "type": "number",
@@ -208,17 +184,6 @@
           "maximum": 0.9,
           "default": 0,
           "description": "Share of Codex's windows kept for your own Codex sessions."
-        },
-        "fuseway.learning.enabled": {
-          "type": "boolean",
-          "default": true,
-          "description": "Local-first mode only: Score routers and agents from outcomes in the background, and switch to a better decision maker when the evidence is clear. Everything stays in ~/.local/state/fuseway/learning.jsonl on this machine."
-        },
-        "fuseway.learning.dailyPaidTokens": {
-          "type": "number",
-          "default": 20000,
-          "minimum": 0,
-          "description": "Most Claude tokens per day the background learner may spend testing paid routers (about 1K per Haiku check). 0 tests only free ones."
         },
         "fuseway.codexModel": {
           "type": "string",

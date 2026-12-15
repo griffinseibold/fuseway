@@ -2,35 +2,29 @@
 
 The full reference for the `@fuseway` chat participant. For a quick start, see the [README](README.md).
 
-`@fuseway` gives every request a role and sends it to the Claude or OpenAI model that role suits. It runs through the Claude Code and Codex CLIs, signed in to your subscriptions.
+`@fuseway` sends each request to your local model when it can handle it, and otherwise to the Claude or ChatGPT subscription with room left for a model as strong as the request needs. It runs through the Claude Code and Codex CLIs, signed in to your subscriptions.
 
-## Roles
-| Role | Picked for | Does | Model |
+## Two decisions per request
+1. **Local or subscription.** With a local model set up (**Fuseway: Set Up Local Model**) and `fuseway.useLocalModel` on, the default, a local model takes what it can, as described under [Local-first mode](#local-first-mode). Without one, or with the setting off, every request goes to a subscription. A follow-up still stays with the backend that answered, and a PDF or image still goes to Claude.
+2. **How strong a model, and which subscription.** See [Model power](#model-power) and [Picking a subscription](#picking-a-subscription).
+
+## Model power
+| Power | Requests | Claude | Codex |
 |---|---|---|---|
-| Planner `/plan` | plan, design, architecture, approach, trade-offs | Reads, then writes a plan to approve. Read-only. | Claude Opus (Codex high) |
-| Debugger `/debug` | bugs, errors, failing tests, crashes | Reproduces, finds the root cause, makes the smallest fix, tests it | Codex high (Claude Sonnet) |
-| Reviewer `/review` | review, critique, audit, second opinion | Reports real problems, most severe first. Read-only. | Codex high (Claude Sonnet) |
-| Explainer `/explain` | questions that don't ask for a change | Answers from the code, naming files. Read-only. | Claude Haiku (Codex low) |
-| Builder `/build` | everything else | Makes the smallest change, then runs something to prove it | Claude Sonnet (Codex medium) |
+| Top | matching a catalog rule marked `"power": "top"`, by the local model's match or one of the rule's keywords: authentication, authorization, secrets, cryptography, untrusted input, security review, destructive data, data integrity, system design, unknown cause, intermittent, concurrency, incident, distributed debugging, low-level systems | Opus | high effort |
+| Standard | all other subscription work | Sonnet | medium effort |
 
-The model in brackets is used when the first provider's CLI isn't installed or its subscription is out of room. Picking a role costs nothing: it's a `/role` command, else the earliest matching phrase, else a question with no edit verb, else Builder. A short follow-up ("make it shorter") keeps the role and resumes the same session; "go ahead" after a plan or review hands that session to the Builder. Each reply's footer shows the role and why it was picked. The full instructions are in [roles.json](roles.json).
+A follow-up keeps the power of the reply it follows. `/claude`, `/codex` and `/grok` force a backend but still get the power the request needs. `fuseway.claudeModel`, `fuseway.codexEffort` and `fuseway.codexModel` pin one model for every request. A repo marks its own rules top with `"power": "top"` (see [Rules](#rules)).
 
-**Per repo**, `.agents/routing.json` can change any role field by field, or add a role, with `roles`:
-```json
-{ "roles": [
-  { "id": "plan", "claudeModel": "sonnet" },
-  { "id": "docs", "name": "Writer", "phrases": ["readme", "changelog"], "prefer": "claude", "claudeModel": "haiku",
-    "instructions": "Write short, plain docs that match the project's existing style." }
-] }
-```
-Fields: `name`, `instructions`, `phrases`, `starts` and `unless`, `edits` (false runs read-only), `prefer` (`claude`, `codex` or `balance`), `claudeModel`, `codexEffort`, `codexModel`.
+## Picking a subscription
+Fuseway estimates what one task at each power usually costs each subscription, as a share of its 5-hour window: the 75th percentile of the last 20 successful calls of that kind in `~/.local/state/fuseway/usage.jsonl`. Until it has 3, it uses defaults taken from a real log: Claude 3% (Sonnet) and 7% (Opus), Codex 2% (medium) and 5% (high, a guess). Older log entries count by their model: Opus or Codex high is top.
 
-## Routing modes
-The role's instructions and read-only setting apply in every mode.
-- **By role** (no local model, or `fuseway.useLocalModel` off): the role picks Claude or Codex and its model, as above. No routing calls, no background learner.
-- **Local-first** (a local model set up with **Fuseway: Set Up Local Model**, and `fuseway.useLocalModel` on, the default): a local model takes what it can, as described below. Claude runs Sonnet and Codex medium effort.
+A subscription **fits** when its room left after the reserve (`fuseway.claudeReserve`, default 0.2; `fuseway.codexReserve`, default 0), counting both the 5-hour and weekly windows, covers that cost.
+1. Top work tries the top model on both subscriptions first, then the standard model.
+2. Among those that fit, `fuseway.frontier`'s preference (`claude` or `codex`) wins; with `balance`, the one with the most room left after the task.
+3. If nothing fits even at standard, the one with the most room left runs it at standard.
 
-`fuseway.claudeModel` and `fuseway.codexEffort` override the model or effort for every request in either mode; empty (the default) leaves it to the role or the mode. The status bar item's menu turns the local model on or off.
+For example: top work, `fuseway.frontier` set to `codex`, Codex has 4% left and a top task usually takes 5% there. Claude has 50% left after its reserve, so Claude Opus takes it, and the footer says `Codex can't cover a top task (~5%)`. A usage-limit error mid-request retries once on the other subscription.
 
 ## Local-first mode
 Once a local model is set up, `@fuseway` routes work between it, Claude Code, and Codex. Grok Build is available by explicit selection:
@@ -38,11 +32,11 @@ Once a local model is set up, `@fuseway` routes work between it, Claude Code, an
 1. Deterministic rules decide first (see below).
 2. Otherwise, your local model classifies it without subscription usage. Simple work stays local.
 3. When it says the request needs a frontier model, Claude Haiku double-checks (about 1K tokens of your Claude subscription).
-4. Frontier work goes to Claude Code or Codex, whichever subscription has more of its 5-hour window left. If one hits its limit mid-request, the other takes over.
+4. Frontier work gets a [power](#model-power) and a [subscription](#picking-a-subscription) as above.
 
 Repository work runs through an agent CLI that reads and edits the workspace. A first-turn arithmetic question or an explicit text transformation such as "Rewrite this text: ..." can use the local chat endpoint directly, with no repository context or tools. Attachments or conversation history keep the agent path.
 
-Each reply shows the actual model IDs reported by the backend, the observed reasoning effort when available, direct or agent execution, tokens, and routing reason. If model identity is unavailable, it says `unknown` and shows the requested model separately. Claude can report several models in one call. `/usage` and `/stats` group calls by model and execution mode.
+Each reply shows the actual model IDs reported by the backend, the observed reasoning effort when available, direct or agent execution, tokens, and routing reason. If model identity is unavailable, it says `unknown` and shows the requested model separately. Claude can report several models in one call. `/usage` groups calls by model and execution mode.
 
 ### Rules
 **Structural rules** look at the conversation, not the words, and decide on their own:
@@ -66,7 +60,7 @@ Each reply shows the actual model IDs reported by the backend, the observed reas
 The catalog doesn't change between requests, so llama-server caches it. Matching takes about 4 s on the first request and about 1 s after that.
 
 **Per repo**, `.agents/routing.json` can:
-- `rules`: add catalog entries, `{ "id", "route": "frontier" | "local", "description", "keywords"?, "example"? }`
+- `rules`: add catalog entries, `{ "id", "route": "frontier" | "local", "description", "keywords"?, "example"?, "power"? }`; `"power": "top"` on a frontier rule asks for the top model
 - `disable`: switch off built-in rules by id
 - `frontierKeywords`, `localKeywords`: shorthand for one repo rule each
 - `frontierPaths`: globs that always go frontier
@@ -74,21 +68,9 @@ The catalog doesn't change between requests, so llama-server caches it. Matching
 
 Keywords match whole words; one ending in `*` is a stem (`migrat*` matches "migration").
 
-### It learns which router to trust
-`/stats` shows the scoreboard. The decision maker starts as the cascade above. Two other candidates are measured alongside it: **local-only** (no Haiku, so free) and **Haiku alone**. Each candidate's name includes its local model, so a new model starts with no history and has to earn its place.
-
-- **Outcomes, deterministically:** an explicit success or failure phrase in your next message provides an outcome. Moving on or choosing another backend provides no outcome. A thumbs up or down overrides inferred outcomes. Old "moved on" successes no longer train the router. Execution errors and quota failover do not label task difficulty. A local answer's outcome labels what the right call was; frontier answers don't, because they can't show local would have failed.
-- **Quietly in the background:** after a turn, when nothing else is running, it replays complete saved routing inputs for other candidates, including the full prompt, prior requests, attachment metadata, context size, and resolved rules. Legacy truncated decisions are skipped. Thin candidates then receive shipped cases. Incoming requests cancel running background inference. Free routers always run. Paid ones stay within `fuseway.learning.dailyPaidTokens` (20K a day by default).
-- **Recent beats long:** results lose half their weight every 7 days. Volume earns nothing beyond 15 recent results, so a model that has done well lately beats one that has been okay for months. Paid tokens and latency count against a router.
-- **Slow to switch:** a challenger needs 15 recent results and a 3-point lead, and the decision maker changes at most once a day. The status bar says when it does. A router tied to a local model you've replaced hands over right away.
-- **Agents** are grouped by backend, observed model and effort, and execution mode. Calls appear immediately; success rates count only judged calls.
-- **Task costs** include routing and retries, local and frontier tokens, elapsed time, and escalation counts. They describe the router that actually served a task. Shadow routing decisions do not have measured task costs. Failed backends can omit token usage, so totals include reported usage only.
-
-Everything stays in `~/.local/state/fuseway/learning.jsonl` on this machine. Turn it off with `fuseway.learning.enabled`.
-
 ## Commands
-Chat: `/plan`, `/build`, `/debug`, `/review`, `/explain` pick a role. `/local`, `/claude`, `/codex`, `/grok` force a backend; `/usage` shows both subscription windows and recent calls. `/version` shows the installed extension version, packaged build commit when available, and workspace Git state. `/status` adds the configured local model and subscription usage. Both commands bypass model calls and do not claim the remote is current. `/stats` shows router evidence, model calls, and observed task costs.
-Settings: `fuseway.useLocalModel`, `fuseway.allowEdits` (off makes every role read-only), `fuseway.claudeModel`, `fuseway.codexEffort`, `fuseway.codexModel` and `fuseway.grokModel` (optional model IDs), `fuseway.frontier`.
+Chat: `/local`, `/claude`, `/codex`, `/grok` force a backend; `/usage` shows both subscription windows and recent calls. `/version` shows the installed extension version, packaged build commit when available, and workspace Git state. `/status` adds the configured local model and subscription usage. Both commands bypass model calls and do not claim the remote is current.
+Settings: `fuseway.useLocalModel`, `fuseway.allowEdits` (off makes every request read-only), `fuseway.claudeModel`, `fuseway.codexEffort`, `fuseway.codexModel` and `fuseway.grokModel` (optional model IDs), `fuseway.frontier`.
 
 Command palette: **Fuseway: Connect Claude or Codex**, **Fuseway: Set Up Local Model**, **Fuseway: Turn Local Model On or Off**, **Fuseway: Check Setup**, **Fuseway: Add to This Repo**, **Fuseway: Show Menu**.
 

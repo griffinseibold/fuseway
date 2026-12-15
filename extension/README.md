@@ -2,15 +2,15 @@
 
 **Use your Claude and ChatGPT plans as one coding team in VS Code chat.**
 
-Type `@fuseway`. Each request gets a role and the model that suits it, and goes to whichever subscription has room left. It runs the official Claude Code and Codex CLIs signed in to your own plans: no API keys, no GitHub account, no local model needed.
+Type `@fuseway`. Each request goes to your local model when it can handle it, and otherwise to whichever subscription has room left for a model as strong as the request needs. It runs the official Claude Code and Codex CLIs signed in to your own plans: no API keys, no GitHub account, no local model needed.
 
-<img src="https://raw.githubusercontent.com/griffinseibold/fuseway/main/docs/media/builder-reply.png" width="282" alt="@fuseway asked to fix add() and run npm test: the Builder on Claude Sonnet edits the file, runs the tests, and the footer names the role, model, tokens and how much of each subscription is left">
+<img src="https://raw.githubusercontent.com/griffinseibold/fuseway/main/docs/media/builder-reply.png" width="282" alt="@fuseway asked to fix add() and run npm test: Claude Sonnet edits the file, runs the tests, and the footer names the model, tokens and how much of each subscription is left">
 
 ## Why
 
-- **The right model for the job.** "Plan the migration" goes to a read-only **Planner** on Claude Opus. "This test is failing" goes to a **Debugger** on Codex at high effort. "What does this function do?" goes to a read-only **Explainer** on Claude Haiku. Picking the role is free: it comes from your wording or a `/command`, with no model call.
-- **Both subscriptions, without the juggling.** When the provider a role prefers is out of room, or missing, the other one takes over. 20% of Claude's windows stays free for your own Claude Code sessions.
-- **You see every decision.** Each reply ends with the role, why it was picked, the model that actually answered and the tokens it used. The status bar shows what's left of each plan. No telemetry.
+- **The right amount of model.** Easy work stays on your local model, if you have one. Security, data loss, design and hard bugs get the top model (Claude Opus or Codex at high effort); other work gets the standard one (Claude Sonnet or Codex at medium).
+- **Both subscriptions, by what's left.** Fuseway knows roughly what a task costs each plan and sends it where it fits. If Codex has 4% left and a top-model task usually takes 5% there, Claude Opus gets it instead. 20% of Claude's windows stays free for your own Claude Code sessions.
+- **You see every decision.** Each reply ends with why it went where it did, the model that actually answered and the tokens it used. The status bar shows what's left of each plan. No telemetry.
 
 One plan is enough to start. A local model is optional.
 
@@ -34,19 +34,16 @@ One plan is enough to start. A local model is optional.
 
 ## How it works
 
-### Roles
+### How strong a model
 
-| Role | Picked when you… | What it does | Model (fallback) |
+| Power | When | Claude | Codex |
 |---|---|---|---|
-| **Planner** `/plan` | ask to plan, design, weigh trade-offs | Reads the code, then writes a plan for you to approve. **Read-only.** | Claude Opus (Codex high) |
-| **Debugger** `/debug` | mention a bug, error, failing test, crash | Reproduces the problem, finds the cause, makes the smallest fix, runs a test | Codex high (Claude Sonnet) |
-| **Reviewer** `/review` | ask for a review, audit, second opinion | Reports real problems, most severe first. **Read-only.** | Codex high (Claude Sonnet) |
-| **Explainer** `/explain` | ask a question without asking for a change | Answers from the code and names the files. **Read-only.** | Claude Haiku (Codex low) |
-| **Builder** `/build` | ask for anything else | Makes the smallest change, then runs something to prove it works | Claude Sonnet (Codex medium) |
+| **Top** | 15 kinds of work where a wrong answer is costly: security, secrets, auth, destructive data, data integrity, system design, bugs with an unknown cause, flaky, concurrent or distributed bugs, incidents, low-level systems | Opus | high effort |
+| **Standard** | Everything else that needs a subscription | Sonnet | medium effort |
 
-A short follow-up ("make it shorter") keeps the role and resumes the same agent session. "Go ahead" after a plan or review hands that session to the Builder. A repo can change any role, or add its own, in `.agents/routing.json` (see [the guide](https://github.com/griffinseibold/fuseway/blob/main/extension/GUIDE.md)).
+The kind of work comes from the request's wording, or from your local model's reading of it when you have one. A short follow-up ("make it shorter") stays with the backend and model that answered and resumes its session. PDFs and images go to Claude. `fuseway.claudeModel` and `fuseway.codexEffort` pin one model for everything.
 
-Builder and Debugger on Claude may run common test, build and lint commands (`npm test`, `pytest`, `go test`, `cargo test` and the like) and read git state. Anything else they wanted to run is named in the reply, so you can allow it in `.claude/settings.json` or hand the request to Codex with `/codex`.
+On Claude, the agent may run common test, build and lint commands (`npm test`, `pytest`, `go test`, `cargo test` and the like) and read git state. Anything else it wanted to run is named in the reply, so you can allow it in `.claude/settings.json` or hand the request to Codex with `/codex`.
 
 ### Subscription headroom
 
@@ -54,7 +51,7 @@ Claude Code and Codex report how much of their 5-hour and weekly windows you've 
 
 <img src="https://raw.githubusercontent.com/griffinseibold/fuseway/main/docs/media/status-bar.png" width="290" alt="Status bar: Claude 70% · Codex 100%">
 
-If the provider a role prefers is missing, inside its reserve, or returns a usage-limit error, the request goes to the other one. `/usage` shows both windows and recent calls. Set `fuseway.frontier` to `claude` or `codex` to always prefer one.
+Fuseway also learns what one task usually costs each plan, at each power, from its own usage log (it starts from defaults: about 3% of Claude's 5-hour window for Sonnet, 7% for Opus, 2% and 5% for Codex). A plan fits when what's left after its reserve covers that cost. Top-model work tries the top model on both plans first, then the standard model. Among the plans that fit, the one with the most left after the task gets it, unless `fuseway.frontier` prefers one. A usage-limit error mid-request retries once on the other plan. `/usage` shows both windows and recent calls.
 
 ### Optional: a local model first
 
@@ -63,7 +60,7 @@ Run **Fuseway: Set Up Local Model**. It finds a server you already run (Ollama, 
 1. Big attachments, paths you've pinned, and two failed local tries go straight to Claude or Codex.
 2. Your local model matches the request against 79 kinds of work: 46 that need a frontier model (security, migrations, concurrency, infrastructure…) and 33 it can handle (docs, formatting, small helpers…).
 3. Anything close to a risky kind gets a second opinion from Claude Haiku (about 1K tokens).
-4. Simple work stays local; the rest goes to Claude Code or Codex, whichever has more room left.
+4. Simple work stays local; the rest gets a power and a plan as above.
 
 Turn it off or on any time from the status bar menu, or with the `fuseway.useLocalModel` setting. `/local`, `/claude` and `/codex` force a backend for one request.
 
@@ -77,17 +74,17 @@ Turn it off or on any time from the status bar menu, or with the `fuseway.useLoc
 
 ## Commands and settings
 
-**Chat:** `/plan` `/build` `/debug` `/review` `/explain` pick a role · `/claude` `/codex` `/local` `/grok` pick a backend · `/usage` subscription windows · `/status` setup · `/stats` routing scoreboard (local model) · `/version` installed build · `/company` agent company
+**Chat:** `/claude` `/codex` `/local` `/grok` pick a backend · `/usage` subscription windows · `/status` setup · `/version` installed build · `/company` agent company
 
 **Command Palette:** Fuseway: Connect Claude or Codex · Set Up Local Model · Turn Local Model On or Off · Check Setup · Add to This Repo · Show Menu
 
 | Setting | Default | What it does |
 |---|---|---|
 | `fuseway.useLocalModel` | on | Use the local model first, when one is set up |
-| `fuseway.allowEdits` | on | Off makes every role read-only |
-| `fuseway.frontier` | `balance` | Always prefer `claude`, `codex` or `grok` instead |
-| `fuseway.claudeModel` | each role picks | Use one Claude model for everything |
-| `fuseway.codexEffort` | each role picks | Use one Codex effort for everything |
+| `fuseway.allowEdits` | on | Off makes every request read-only |
+| `fuseway.frontier` | `balance` | Prefer `claude` or `codex` whenever it has room, or always use `grok` |
+| `fuseway.claudeModel` | by power | Use one Claude model for everything |
+| `fuseway.codexEffort` | by power | Use one Codex effort for everything |
 | `fuseway.claudeReserve` | `0.2` | Share of Claude's windows kept for your own sessions |
 | `fuseway.codexReserve` | `0` | Same, for Codex |
 
@@ -97,13 +94,13 @@ Turn it off or on any time from the status bar menu, or with the `fuseway.useLoc
 No. Requests count against the same usage windows as your own Claude Code and Codex sessions; signed-in `claude -p` draws from your plan, per [Anthropic's support page](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan). Grok Build follows its own CLI's billing.
 
 **Do I need both Claude and ChatGPT?**
-No. With one, every role uses it, with the model or effort that suits the role. With both, you also get handover when one runs low.
+No. With one, every request uses it, at the power the request needs. With both, work goes to whichever has room for it.
 
 **How is this different from choosing a model in Copilot Chat?**
-Copilot's picker runs models under your Copilot plan. Fuseway runs the full Claude Code and Codex agents, with their own tools and sessions, under the plans you already pay for, and picks the role and provider for each request.
+Copilot's picker runs models under your Copilot plan. Fuseway runs the full Claude Code and Codex agents, with their own tools and sessions, under the plans you already pay for, and picks the plan and model for each request.
 
 **Can it edit my files?**
-Builder and Debugger can, the way Claude Code and Codex do. Planner, Reviewer and Explainer are read-only, and `fuseway.allowEdits` off makes everything read-only. Fuseway doesn't run in Restricted Mode.
+Yes, the way Claude Code and Codex do. `fuseway.allowEdits` off makes everything read-only. Fuseway doesn't run in Restricted Mode.
 
 **What is the "Fuseway" model in the model picker?**
 VS Code needs a chat model for every request. Fuseway's model is backed by your Claude Code or Codex sign-in, so chat works without a GitHub account. Chosen on its own, without `@fuseway`, it answers read-only through whichever plan has room.

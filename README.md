@@ -3,10 +3,10 @@
 Fuseway routes coding requests and runs repository missions with a CEO and delegated agents. Local models, Claude Code, Codex, and opt-in Grok Build use your existing model connections. Type `@fuseway` in VS Code chat, or run the [agent company](company/README.md) from the CLI. Replies and mission records identify the models that did the work.
 
 What it combines:
-- **Agents with roles:** every `@fuseway` request gets one (Planner, Builder, Debugger, Reviewer, Explainer) with its own instructions, read-only or not, and the Claude or OpenAI model that suits it. That's all the extension needs: no local model, no extra setup.
+- **The right amount of model:** each `@fuseway` request goes to your local model if it can handle it, otherwise to Claude Opus or Codex at high effort for security, data loss, design and hard bugs, and Sonnet or Codex at medium for the rest. Without a local model, no extra setup.
 - **Repository agent companies:** owner-controlled missions, delegated teams, isolated worktrees, verified results and leadership challenges across enabled model profiles.
-- **Routing by how much of each subscription you have left,** read from the windows Claude Code and Codex report.
-- **Local-first, once you set up a local model:** rules and a 79-rule catalog, matched by your local model, decide what needs a frontier model. A background learner scores routers and agents on real outcomes and promotes a better decision maker as the evidence comes in.
+- **Routing by how much of each subscription you have left,** read from the windows Claude Code and Codex report, compared with what a task usually costs each one.
+- **Local-first, once you set up a local model:** rules and a 79-rule catalog, matched by your local model, decide what needs a frontier model.
 - **Local model setup for each machine:** find a server, or recommend one for your GPU and download and start it, then check that tool calls work.
 - **One shared agent setup per repo:** a single AGENTS.md for Claude Code, Codex and Copilot, a context cache, skills, and the `fusion` MCP server.
 
@@ -33,7 +33,7 @@ Pick what you want to do, then follow its steps. B and C need A done first.
 **Steps:**
 1. Install **Fuseway** from the VS Code Marketplace (or Open VSX), or download `fuseway.vsix` from the [latest release](https://github.com/griffinseibold/fuseway/releases/latest) and run **Extensions: Install from VSIX…**.
 2. If neither Claude Code nor Codex is signed in, Fuseway asks which plans you have, and a terminal installs and signs in to the CLIs. (**Fuseway: Connect Claude or Codex** does the same any time.)
-3. Open the chat and type `@fuseway` followed by your request. It picks a role and a model; the footer of each reply says which, and the status bar shows what's left of each plan.
+3. Open the chat and type `@fuseway` followed by your request. It picks a backend and a model; the footer of each reply says which and why, and the status bar shows what's left of each plan.
 4. *Optional:* run **Fuseway: Set Up Local Model** to have a local model take the work it can for free. Turn it on or off from the Fuseway status bar item.
 
 ### B. Add the shared setup to a repo
@@ -60,9 +60,9 @@ To write your own missions or let models compete for CEO, see the [company guide
 ```bash
 fuseway extension
 ```
-This builds and installs a chat participant that routes each request itself. Every request gets a role from its wording, or from `/plan`, `/build`, `/debug`, `/review` or `/explain`. The role's instructions go to the agent, planners, reviewers and explainers run read-only, and the role picks the model: Opus to plan, Codex at high effort to debug and review, Haiku to explain, Sonnet to build. A provider that is missing or out of room hands over to the other.
+This builds and installs a chat participant that routes each request itself. Work that touches security, secrets, destructive data, system design, concurrency or bugs with an unknown cause gets the top model (Claude Opus, or Codex at high effort); the rest gets Sonnet or Codex at medium. It goes to the subscription whose room left covers what such a task usually costs there, learned from your own usage log: if Codex has 4% left and a top task takes about 5%, Claude Opus gets it. A provider that is missing or out of room hands over to the other.
 
-Once a local model is set up, routing becomes local-first (`fuseway.useLocalModel` turns it off). The local model classifies each request for free, and Claude Haiku double-checks anything that looks hard. Structural rules decide first: a large attachment, a repo path you've pinned, or the local model failing twice all go frontier. The local model then matches the request against a catalog of 79 kinds of work (security, data, architecture and so on, versus docs, formatting and helpers). Anything near a frontier rule escalates, and Haiku breaks ties. Frontier work goes to Claude Code or Codex, whichever has more room left in its 5-hour and weekly windows. A reserve of Claude's windows (20% by default) stays free for your own Claude Code sessions. Each reply says who answered and what it cost. `/local`, `/claude` and `/codex` force a backend, and `/usage` shows both windows. See [extension/README.md](extension/README.md).
+Once a local model is set up, routing becomes local-first (`fuseway.useLocalModel` turns it off). The local model classifies each request for free, and Claude Haiku double-checks anything that looks hard. Structural rules decide first: a large attachment, a repo path you've pinned, or the local model failing twice all go frontier. The local model then matches the request against a catalog of 79 kinds of work (security, data, architecture and so on, versus docs, formatting and helpers). Anything near a frontier rule escalates, and Haiku breaks ties. Frontier work then gets a model power and a subscription as above, counting the 5-hour and weekly windows. A reserve of Claude's windows (20% by default) stays free for your own Claude Code sessions. Each reply says who answered and what it cost. `/local`, `/claude` and `/codex` force a backend, and `/usage` shows both windows. See [extension/README.md](extension/README.md).
 
 ## Add to a repo
 ```bash

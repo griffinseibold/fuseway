@@ -1,5 +1,5 @@
-// @fuseway: a chat participant that gives each request a role (roles.js) and picks a backend for it: by role in
-// roles mode, or the cheapest capable one, local model first, in local-first mode (router.js).
+// @fuseway: a chat participant that sends each request to the local model when it can handle it, and otherwise to
+// the Claude or ChatGPT subscription with room left for a model as strong as the request needs (router.js).
 // The VSIX also carries the fuseway CLI (bin/fuseway.mjs), run with VS Code's own Node, for setup commands.
 const vscode = require('vscode');
 const { spawn } = require('child_process');
@@ -7,8 +7,6 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const r = require('./router');
-const L = require('./learner');
-const Ro = require('./roles');
 const St = require('./status');
 const Lm = require('./model');
 
@@ -91,17 +89,7 @@ function writeRequestDebug(cwd, request, files) {
 }
 
 const pinnedModels = (c) => Object.fromEntries([['claudeModel', c.get('claudeModel', '')], ['codexEffort', c.get('codexEffort', '')], ['codexModel', c.get('codexModel', '')]].filter(([, v]) => v));
-const agentKey =(backend, res) => [backend, res.model || 'unknown', res.effort, res.execution || 'agent'].filter(Boolean).join(':');
-let busy = 0;
-let backgroundController;
 const installedBuild = (() => { try { return require('./build-info.json'); } catch { return {}; } })();
-
-function resolvePrevious(prev, prompt, command) {
-  const outcome = L.outcomeFromNextTurn(prev, prompt, command);
-  if (!outcome) return;
-  if (prev.decisionId) L.append({ type: 'outcome', id: prev.decisionId, outcome, reason: 'next message', verifiedSignal: true });
-  if (prev.attempt) L.append({ type: 'agent', ...prev.attempt, outcome, verifiedSignal: true });
-}
 
 async function handle(request, context, stream, token) {
   const controller = new AbortController();
@@ -112,7 +100,6 @@ async function handle(request, context, stream, token) {
 }
 
 async function handleRequest(request, context, stream, signal) {
-  const started = Date.now();
   const c = vscode.workspace.getConfiguration('fuseway');
   const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || os.homedir();
   signal.throwIfAborted();
@@ -129,115 +116,89 @@ async function handleRequest(request, context, stream, signal) {
   if (request.command === 'status') { stream.markdown(r.statusMarkdown(cwd, installedBuild)); return {}; }
   if (request.command === 'usage') { stream.markdown(r.usageMarkdown()); return {}; }
   const local = r.localConfig();
-  if (request.command === 'stats') { stream.markdown(L.statsMarkdown(L.load(), local?.model)); return {}; }
 
-  const mode = Ro.routingMode(c.get('useLocalModel', true), !!local);
-  const learning = c.get('learning.enabled', true);
+  const mode = r.routingMode(c.get('useLocalModel', true), !!local);
   const turns = turnsFrom(context.history);
-  if (learning) resolvePrevious(turns.at(-1)?.meta, request.prompt, request.command);
   const forced = FORCED.includes(request.command);
   // Nothing can answer without Claude Code or Codex (a local model alone covers only local-first and /local).
   const cliNeeded = ['claude', 'codex'].includes(request.command) ? [request.command]
-    : mode === 'roles' && !['local', 'grok'].includes(request.command) ? ['claude', 'codex'] : [];
+    : mode === 'subscriptions' && !['local', 'grok'].includes(request.command) ? ['claude', 'codex'] : [];
   if (cliNeeded.length && !cliNeeded.some((b) => r.installed()[b])) {
     stream.markdown(`Fuseway runs each request through ${cliNeeded.length > 1 ? 'Claude Code or Codex' : r.LABELS[cliNeeded[0]]}, signed in to your own plan, and neither is set up on this machine yet. ` +
       'Connect the one for the plan you have (Claude Pro or Max, or a ChatGPT plan with Codex). A terminal installs it and signs you in, then ask again.');
     stream.button({ command: 'fuseway.connect', title: 'Connect Claude or Codex' });
     return {};
   }
-  const frontier = (prefer = c.get('frontier', 'balance')) => r.pickFrontier(r.readLimits(), prefer, Date.now(),
-    { claude: c.get('claudeReserve', 0.2), codex: c.get('codexReserve', 0) });
+  const rules = r.loadRules(cwd);
+  // The subscription with room for a task at this power, and the power it can actually run.
+  const frontier = (power, prefer = c.get('frontier', 'balance')) => r.pickFrontier(r.readLimits(), { power, prefer, installed: r.installed(),
+    reserve: { claude: c.get('claudeReserve', 0.2), codex: c.get('codexReserve', 0) }, costs: r.taskCosts() });
   const files = await attachedFiles(request);
   writeRequestDebug(cwd, request, files);
   signal.throwIfAborted();
   const routingContext = r.routingSnapshot({ prompt: request.prompt, turns, files: files.filter((f) => !f.open).map((f) => ({ path: f.path, bytes: f.bytes })),
-    localContext: local?.contextWindow, rules: r.loadRules(cwd) });
-  const picked = Ro.pickRole(request.prompt, { roles: Ro.loadRoles(cwd), command: request.command, turns });
-  const role = picked.role;
-  let prompt = Ro.roleNote(role) + request.prompt + r.attachmentNote(files);
-  let backend, trail, router, route, decision = null;
+    localContext: local?.contextWindow, rules });
+  let prompt = request.prompt + r.attachmentNote(files);
+  let backend, power, trail, route = null;
+  const need = () => r.needPower(request.prompt, rules, route?.matched);
   if (forced) {
     backend = request.command;
     trail = [`/${request.command}`];
-  } else if (mode === 'roles') {
-    const pick = Ro.pickBackend(role, { limits: r.readLimits(), installed: r.installed(), frontier: c.get('frontier', 'balance'),
-      reserve: { claude: c.get('claudeReserve', 0.2), codex: c.get('codexReserve', 0) }, files: files.filter((f) => !f.open), stay: picked.stay });
-    backend = pick.backend;
-    trail = [pick.why];
+    ({ power } = need());
   } else {
-    stream.progress('Routing…');
-    router = L.currentRouter(L.load(), local?.model).key;
-    const name = L.routerName(router);
-    route = await r.classifyWith(name, { ...routingContext, signal });
-    signal.throwIfAborted();
-    trail = name === L.POLICY.defaultRouter ? route.trail : [`decided by ${router}`, ...route.trail];
+    if (mode === 'local-first') {
+      stream.progress('Routing…');
+      route = await r.classify({ ...routingContext, signal });
+      signal.throwIfAborted();
+    } else route = r.applyRules(routingContext) || { tier: 'frontier', trail: [local ? 'local model turned off' : 'no local model'] };
+    trail = [...route.trail];
     if (route.tier === 'local') backend = 'local';
-    else if (route.backend) backend = route.backend;
-    else { const pick = frontier(); backend = pick.backend; trail.push(pick.why); }
-    if (learning && !route.structural && route.tier !== 'same' && !r.offline(route)) {
-      const routers = { [router]: route.tier };
-      for (const [n, t] of Object.entries(r.freeShadows(name, route))) routers[L.routerKey(n, local?.model)] = t;
-      decision = { id: L.newId(), prompt: request.prompt, context: routingContext, localModel: local?.model,
-        routers, cost: { [router]: { tokens: route.paidTokens, ms: route.ms } } };
+    else {
+      // A follow-up keeps the backend and power that answered, so its session resumes on the same model.
+      const n = route.tier === 'same' ? { power: turns.at(-1)?.meta?.power || 'standard' } : need();
+      if (n.why) trail.push(n.why);
+      if (route.backend) ({ backend, power } = { backend: route.backend, power: n.power });
+      else { const pick = frontier(n.power); ({ backend, power } = pick); trail.push(pick.why); }
     }
   }
-  trail.unshift(`role: ${role.name} (${picked.why})`);
   // A matching skill adds its playbook to the prompt; one that needs a frontier model raises a local route.
   const skill = r.matchSkill(request.prompt, cwd);
   if (skill) {
     trail.push(`skill: ${skill.skill} ("${skill.phrase}")`);
-    if (!forced && backend === 'local' && skill.route === 'frontier') { const pick = frontier(); backend = pick.backend; trail.push(`${skill.skill} needs a frontier model`, pick.why); }
+    if (!forced && backend === 'local' && skill.route === 'frontier') {
+      const pick = frontier(need().power);
+      ({ backend, power } = pick);
+      trail.push(`${skill.skill} needs a frontier model`, pick.why);
+    }
     prompt += r.skillNote(skill);
   }
 
-  const attempts = [];
   const attempt = async (b) => {
     const execution = b === 'local' ? r.localExecution(routingContext) : 'agent';
     stream.progress(`${r.LABELS[b]} is working…`);
     const p = execution === 'direct' ? { prompt } : r.plan(turns, b, prompt);
-    try {
-      const res = await r.run(b, { ...p, execution, cwd, addDirs: r.attachmentDirs(files, cwd), claudeModel: 'sonnet',
-        codexEffort: 'medium', codexModel: '', grokModel: c.get('grokModel', ''), signal, onProgress: (m) => stream.progress(m),
-        // The role turns edits off for read-only work and, in roles mode, picks the model.
-        ...Ro.roleOptions(role, b, { allowEdits: c.get('allowEdits', true) }, { models: mode === 'roles' }),
-        // A model or effort the user set applies to every request, in either mode.
-        ...pinnedModels(c) });
-      signal.throwIfAborted();
-      if (!res.text?.trim()) throw Object.assign(new r.BackendError('empty reply', false), { result: res, ms: res.ms });
-      res.execution = execution;
-      attempts.push({ attempt: L.newId(), backend: b, agent: agentKey(b, res), ok: true, usageIncomplete: res.usageIncomplete, in: res.inTok, out: res.outTok, ms: res.ms, quota: res.quota || 0 });
-      return res;
-    } catch (e) {
-      if (signal.aborted) throw new r.BackendError('cancelled', false);
-      attempts.push({ attempt: L.newId(), backend: b, agent: agentKey(b, { ...e.result, execution }), ok: false, usageIncomplete: e.result?.usageIncomplete, in: e.result?.inTok, out: e.result?.outTok, ms: e.ms || 0, reason: e.message.slice(0, 120) });
-      throw e;
-    }
+    const res = await r.run(b, { ...p, execution, cwd, addDirs: r.attachmentDirs(files, cwd), allowEdits: c.get('allowEdits', true),
+      grokModel: c.get('grokModel', ''), signal, onProgress: (m) => stream.progress(m),
+      ...(b !== 'local' && { power, ...r.powerOptions(b, power) }),
+      // A model or effort the user set applies to every request.
+      ...pinnedModels(c) });
+    signal.throwIfAborted();
+    if (!res.text?.trim()) throw Object.assign(new r.BackendError('empty reply', false), { result: res, ms: res.ms });
+    res.execution = execution;
+    return res;
   };
 
-  let res, escalated = false;
-  try {
-    try { res = await attempt(backend); }
-    catch (e) {
-      if (forced || signal.aborted || e.message === 'cancelled') throw e;
-      const next = backend === 'local' ? frontier().backend : e.limited ? backend === 'grok' ? frontier('balance').backend : { claude: 'codex', codex: 'claude' }[backend] : null;
-      if (!next || (mode === 'roles' && next !== 'grok' && !r.installed()[next])) throw e;
-      trail.push(backend === 'local' ? `local model ${r.failureReason(e.message)} → ${r.LABELS[next]}` : `${r.LABELS[backend]} hit its limit → ${r.LABELS[next]}`);
-      escalated = backend === 'local';
-      backend = next;
-      res = await attempt(backend);
-    }
-  } finally {
-    if (learning && !signal.aborted) {
-      for (const a of attempts) L.append({ type: 'agent', ...a, infrastructure: !a.ok });
-      L.append({ type: 'task', router, id: decision?.id, ms: Date.now() - started, attempts, escalated, completed: !!res, usageIncomplete: attempts.some((a) => a.usageIncomplete || (!a.ok && a.in === undefined)),
-        paidTokens: (route?.paidTokens || 0) + attempts.filter((a) => a.backend !== 'local').reduce((sum, a) => sum + (a.in || 0) + (a.out || 0), 0),
-        localTokens: (route?.localTokens || 0) + attempts.filter((a) => a.backend === 'local').reduce((sum, a) => sum + (a.in || 0) + (a.out || 0), 0),
-        quota: attempts.reduce((sum, a) => sum + (a.quota || 0), 0) });
-    }
-  }
-  const attemptInfo = { attempt: attempts.at(-1).attempt, agent: agentKey(backend, res), usageIncomplete: res.usageIncomplete, in: res.inTok, out: res.outTok, ms: res.ms, quota: res.quota || 0 };
-  if (decision) {
-    L.append({ type: 'decision', ...decision, local: backend === 'local', served: attemptInfo.agent });
+  let res;
+  try { res = await attempt(backend); }
+  catch (e) {
+    if (forced || signal.aborted || e.message === 'cancelled') throw e;
+    let next;
+    if (backend === 'local') { const pick = frontier(need().power); next = pick.backend; power = pick.power; }
+    else if (e.limited) next = backend === 'grok' ? frontier(power, 'balance').backend : { claude: 'codex', codex: 'claude' }[backend];
+    if (!next || (next !== 'grok' && backend !== 'local' && !r.installed()[next])) throw e;
+    trail.push(backend === 'local' ? `local model ${r.failureReason(e.message)} → ${r.LABELS[next]}` : `${r.LABELS[backend]} hit its limit → ${r.LABELS[next]}`);
+    backend = next;
+    res = await attempt(backend);
   }
   stream.markdown(res.text);
   // The agent has exited by now; say so, so a reply that ends mid-plan isn't read as work still running.
@@ -247,38 +208,7 @@ async function handleRequest(request, context, stream, signal) {
     'Fuseway pre-approves common test, build and lint commands. To allow more, add them to `permissions.allow` in `.claude/settings.json`, or send the request to Codex with `/codex`.');
   const model = res.model === 'unknown' && res.requestedModel ? `unknown; requested ${res.requestedModel}` : r.displayModel(res.model);
   stream.markdown(`\n\n---\n*${stopped ? 'Stopped early' : 'Done'}, no agent still working · ${r.LABELS[backend]} (${model}${res.effort ? ` · ${res.effort} effort` : res.requestedEffort ? ` · requested ${res.requestedEffort} effort` : ''}) · ${res.execution} · ${res.inTok === undefined ? 'unknown' : k(res.inTok)} in / ${res.outTok === undefined ? 'unknown' : k(res.outTok)} out${res.usageIncomplete ? ' · usage incomplete' : ''} · ${trail.join(' → ')}*`);
-  return { metadata: { backend, role: role.id, sessionId: res.sessionId, model: res.model, decisionId: decision?.id, attempt: learning ? attemptInfo : undefined } };
-}
-
-// The background learner: after a turn, when nothing else is running, fill in other routers' answers and test
-// thin candidates (paid ones within a daily token budget), then reconsider who decides. Quiet: it only says
-// something in the status bar when the decision maker changes.
-let learnTimer = null, learning = false;
-function reconsider() {
-  const pick = L.reconsider(r.localConfig()?.model);
-  if (pick.switched) {
-    output.appendLine(`Fuseway: decision maker is now ${pick.key} (${pick.reason})`);
-    vscode.window.setStatusBarMessage(`Fuseway: decision maker is now ${pick.key}`, 15_000);
-  }
-}
-function learnSoon() {
-  const c = vscode.workspace.getConfiguration('fuseway');
-  // Roles mode has no router to score, and the learner's paid tests would spend quota nobody asked for.
-  if (!c.get('learning.enabled', true) || Ro.routingMode(c.get('useLocalModel', true), !!r.localConfig()) !== 'local-first') return;
-  clearTimeout(learnTimer);
-  learnTimer = setTimeout(async () => {
-    if (busy || learning) return learnSoon();
-    learning = true;
-    backgroundController = new AbortController();
-    const cwd = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-    const local = r.localConfig();
-    try {
-      await L.tick({ classifyWith: r.classifyWith, offline: r.offline, localModel: local?.model, budget: c.get('learning.dailyPaidTokens', 20_000),
-        ctx: (prompt) => ({ prompt, rules: r.loadRules(cwd), localContext: local?.contextWindow }), isBusy: () => busy > 0, signal: backgroundController.signal });
-      reconsider();
-    } catch (e) { output.appendLine(`Fuseway learner: ${e.message}`); }
-    finally { learning = false; }
-  }, 5_000);
+  return { metadata: { backend, ...(backend !== 'local' && { power }), sessionId: res.sessionId, model: res.model } };
 }
 
 // Runs the bundled fuseway CLI with VS Code's own Node, so setup needs no separate install.
@@ -339,7 +269,7 @@ function refreshStatus() {
   const local = r.localConfig();
   let limits = {};
   try { limits = r.readLimits(); } catch {}
-  const s = St.summary({ limits, installed: r.installed(), local, useLocalModel: c.get('useLocalModel', true), mode: Ro.routingMode(c.get('useLocalModel', true), !!local) });
+  const s = St.summary({ limits, installed: r.installed(), local, useLocalModel: c.get('useLocalModel', true), mode: r.routingMode(c.get('useLocalModel', true), !!local) });
   statusItem.text = s.text;
   statusItem.tooltip = new vscode.MarkdownString(s.tooltip);
   statusItem.backgroundColor = s.warning ? new vscode.ThemeColor('statusBarItem.warningBackground') : undefined;
@@ -391,9 +321,6 @@ exports.activate = (ctx) => {
   output = vscode.window.createOutputChannel('Fuseway');
   const id = require('./package.json').contributes.chatParticipants[0].id;
   const participant = vscode.chat.createChatParticipant(id, async (request, context, stream, token) => {
-    backgroundController?.abort();
-    clearTimeout(learnTimer);
-    busy++;
     try {
       return await handle(request, context, stream, token);
     } catch (e) {
@@ -402,8 +329,6 @@ exports.activate = (ctx) => {
       if (!token.isCancellationRequested && /not logged in|log ?in|sign(ed)? ?in|unauthori[sz]ed|authenticat/i.test(e.message)) stream.button({ command: 'fuseway.connect', title: 'Sign In to Claude or Codex' });
       return { errorDetails: { message: e.message } };
     } finally {
-      busy--;
-      learnSoon();
       refreshStatus();
     }
   });
@@ -413,14 +338,6 @@ exports.activate = (ctx) => {
     ctx.subscriptions.push(vscode.lm.registerLanguageModelChatProvider('fuseway', Lm.provider(vscode, {
       settings: () => vscode.workspace.getConfiguration('fuseway'), cwd: () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath || os.homedir() })));
   }
-  participant.onDidReceiveFeedback((e) => {
-    const m = e.result?.metadata;
-    if (!m?.attempt && !m?.decisionId) return;
-    const outcome = e.kind === vscode.ChatResultFeedbackKind.Helpful ? 'success' : 'fail';
-    if (m.decisionId) L.append({ type: 'outcome', id: m.decisionId, outcome, explicit: true, reason: 'feedback' });
-    if (m.attempt) L.append({ type: 'agent', ...m.attempt, outcome, explicit: true });
-    reconsider();
-  });
   const folder = () => vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
   statusItem = vscode.window.createStatusBarItem?.('fuseway.status', vscode.StatusBarAlignment?.Right, 100);
   if (statusItem) { statusItem.name = 'Fuseway'; statusItem.command = 'fuseway.menu'; }

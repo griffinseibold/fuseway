@@ -65,11 +65,9 @@ async function reply(text) {
     chat: { createChatParticipant: (_id, cb) => { callback = cb; return { onDidReceiveFeedback() {} }; } },
     commands: { registerCommand: () => ({}) }, ChatRequestTurn: class {}, ChatResponseTurn: class {}, Uri: class {}, ChatResultFeedbackKind: { Helpful: 1 },
   };
-  const L = { POLICY: { defaultRouter: 'cascade' }, load: () => [], currentRouter: () => ({ key: 'cascade@q' }), routerName: () => 'cascade', routerKey: (n) => `${n}@q`,
-    append() {}, outcomeFromNextTurn: () => null, newId: () => 'id', reconsider: () => ({ switched: false }), tick: async () => {} };
-  const r = { ...R, localConfig: () => ({ model: 'q' }), readLimits: () => ({}), classifyWith: async () => ({ tier: 'local', trail: [], ms: 1 }),
+  const r = { ...R, localConfig: () => ({ model: 'q' }), readLimits: () => ({}), classify: async () => ({ tier: 'local', trail: [] }),
     run: async () => ({ text, model: 'qwen', inTok: 1, outTok: 1, ms: 1 }) };
-  const extension = load('extension/extension.js', { vscode, './router': r, './learner': L }, { setTimeout: () => 1, clearTimeout() {} });
+  const extension = load('extension/extension.js', { vscode, './router': r }, { setTimeout: () => 1, clearTimeout() {} });
   extension.activate({ subscriptions: [], globalState: { get: () => true } });
   const out = [];
   await callback({ prompt: 'commit it', references: [] }, { history: [] }, { markdown: (s) => out.push(s), progress() {} },

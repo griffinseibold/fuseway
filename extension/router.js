@@ -1,9 +1,14 @@
 // Routing and backends for the @fuseway chat participant. No vscode imports, so node --test can run it.
 //
-// Per request: deterministic rules decide what they can (applyRules). Otherwise the local model matches the request
-// against the rule catalog (rules.json) by meaning (free); see classify for how matches decide, and when Haiku confirms (~1K tokens). Frontier work goes to whichever of Claude and Codex has
-// more of its 5-hour window left, from the utilization both CLIs report. All three backends are agent CLIs
-// that read and edit the workspace themselves: Codex on the local model, Claude Code, and Codex.
+// Per request, two decisions:
+// 1. Local or subscription. Deterministic rules decide what they can (applyRules). Otherwise the local model matches
+//    the request against the rule catalog (rules.json) by meaning (free); see classify for how matches decide, and
+//    when Haiku confirms (~1K tokens).
+// 2. Which subscription, and how strong a model. A frontier rule marked "power": "top" asks for the top model
+//    (needPower); pickFrontier then takes the subscription whose room left covers what such a task usually costs
+//    (taskCosts, from this machine's usage log), falling back to the standard model when neither has room for top.
+// All three backends are agent CLIs that read and edit the workspace themselves: Codex on the local model, Claude
+// Code, and Codex.
 const { spawn, execFileSync } = require('child_process');
 const fs = require('fs');
 const os = require('os');
@@ -246,22 +251,23 @@ async function classify(ctx, deps = { qwen: askQwen, haiku: askHaiku, log: appen
     return { tier: 'frontier', trail: [`local model offline (${e.message})`] };
   }
   const matches = q.matches.map((m) => ({ ...m, rule: byId.get(m.id) })).filter((m) => m.rule);
+  const matched = matches.map((m) => m.id);
   const shown = (m) => `${m.id} (${m.strength})`;
   const haiku = async (trail, hint) => {
     try {
       const h = await deps.haiku(input, hint, ctx.signal);
       ctx.signal?.throwIfAborted();
       deps.log({ backend: 'router-haiku', model: h.model || 'unknown', ok: true, in: h.tokens, out: 0 });
-      return { tier: h.label === 'LOCAL' ? 'local' : 'frontier', trail: [...trail, h.skipped ? 'no tiebreaker: frontier' : `Haiku: ${h.label}`] };
+      return { tier: h.label === 'LOCAL' ? 'local' : 'frontier', matched, trail: [...trail, `Haiku: ${h.label}`] };
     } catch (e) {
       if (ctx.signal?.aborted) throw new BackendError('cancelled', false);
-      return { tier: 'frontier', trail: [...trail, `Haiku failed (${e.message})`] };
+      return { tier: 'frontier', matched, trail: [...trail, `Haiku failed (${e.message})`] };
     }
   };
   const word = keywordHit(rules.catalog, 'frontier', ctx.prompt);
   const said = word ? [`rule: ${word.rule.id} ("${word.word}")`] : [];
   const strongFrontier = matches.find((m) => m.rule.route === 'frontier' && m.strength === 'strong');
-  if (strongFrontier) return { tier: 'frontier', trail: [...said, `rule ≈ ${shown(strongFrontier)}`] };
+  if (strongFrontier) return { tier: 'frontier', matched, trail: [...said, `rule ≈ ${shown(strongFrontier)}`] };
   const weakFrontier = matches.find((m) => m.rule.route === 'frontier');
   if (word) return haiku([...said, 'needs a frontier check'], word.rule.description);
   if (weakFrontier) return haiku([`rule ≈ ${shown(weakFrontier)}`], weakFrontier.rule.description);
@@ -272,43 +278,6 @@ async function classify(ctx, deps = { qwen: askQwen, haiku: askHaiku, log: appen
   if (q.tier === 'LOCAL') return { tier: 'local', trail: [matches.length ? `rule ≈ ${shown(matches[0])}` : 'no rule matched', 'Qwen: LOCAL'] };
   return haiku(['no rule matched', 'Qwen: FRONTIER']);
 }
-
-// Runs one router candidate (see learner.js ROUTERS) and measures what it cost.
-// cascade: classify as above. local-only: the same without Haiku, so anything Haiku would settle goes frontier.
-// haiku: structural rules, then Haiku alone, with any frontier keyword's rule as a hint.
-async function classifyWith(name, ctx, deps = { qwen: askQwen, haiku: askHaiku, log: appendUsage }) {
-  ctx.signal?.throwIfAborted();
-  const t0 = Date.now();
-  let paidTokens = 0, localTokens = 0;
-  const qwen = async (...args) => { const out = await deps.qwen(...args); localTokens += out.tokens || 0; return out; };
-  const haiku = async (input, hint) => { const h = await deps.haiku(input, hint, ctx.signal); ctx.signal?.throwIfAborted(); paidTokens += h.tokens || 0; return h; };
-  let out;
-  if (name === 'local-only') out = await classify(ctx, { ...deps, qwen, haiku: async () => ({ label: 'FRONTIER', tokens: 0, skipped: true }) });
-  else if (name === 'haiku') {
-    const rules = ctx.rules || loadRules();
-    out = applyRules({ ...ctx, rules });
-    if (!out) {
-      const word = keywordHit(rules.catalog, 'frontier', ctx.prompt);
-      try {
-        const h = await haiku(routerInput(ctx.prompt, ctx.turns?.at(-1)?.user), word?.rule.description);
-        deps.log({ backend: 'router-haiku', model: h.model || 'unknown', ok: true, in: h.tokens, out: 0 });
-        out = { tier: h.label === 'LOCAL' ? 'local' : 'frontier', trail: [...(word ? [`rule: ${word.rule.id} ("${word.word}")`] : []), `Haiku: ${h.label}`] };
-      } catch (e) { if (ctx.signal?.aborted) throw new BackendError('cancelled', false); out = { tier: 'frontier', trail: [`Haiku failed (${e.message})`] }; }
-    }
-  } else out = await classify(ctx, { ...deps, qwen, haiku });
-  return { ...out, paidTokens, localTokens, ms: Date.now() - t0 };
-}
-
-// The cascade also reveals local-only's tier; hinted Haiku calls are not standalone Haiku evidence.
-function freeShadows(name, route) {
-  if (route.structural) return {};
-  const haikuSaid = route.trail.map((t) => /^Haiku: (LOCAL|FRONTIER)$/.exec(t)).find(Boolean)?.[1];
-  if (name === 'cascade') return { 'local-only': haikuSaid ? 'frontier' : route.tier };
-  if (name === 'local-only') return route.trail.includes('no tiebreaker: frontier') ? {} : { cascade: route.tier };
-  return {};
-}
-
-const offline = (route) => route.trail.some((t) => t.startsWith('local model offline'));
 
 // ---------- usage limits ----------
 
@@ -324,18 +293,89 @@ function headroom(w, now, reserve = 0) {
   return Math.max(0, (left - reserve) / (1 - reserve));
 }
 
-function pickFrontier(limits, prefer = 'balance', now = Date.now(), reserve = { claude: 0.2, codex: 0 }) {
-  if (prefer === 'grok') return { backend: 'grok', why: 'Grok selected explicitly; quota headroom unavailable' };
-  const left = { claude: headroom(limits.claude, now, reserve.claude), codex: headroom(limits.codex, now, reserve.codex) };
-  const current = (k) => limits[k] && (limits[k].resetsAt * 1000 >= now || limits[k].weekUsed !== undefined);
-  const pct = (k) => (current(k) ? `${Math.round(left[k] * 100)}%` : 'no current reading');
-  const why = `left after reserve: Claude ${pct('claude')}, Codex ${pct('codex')}`;
-  const open = ['claude', 'codex'].filter((k) => left[k] > 0.05);
-  if (prefer !== 'balance' && open.includes(prefer)) return { backend: prefer, why: `${why}; preferred` };
-  const pool = open.length ? open : ['claude', 'codex'];
-  const backend = pool.reduce((a, b) => (left[b] > left[a] ? b : a));
-  return { backend, why: open.length ? why : `${why}; both nearly out` };
+// ---------- model power ----------
+
+// What each power level runs. fuseway.claudeModel / codexEffort / codexModel, when set, win over these.
+const POWER = {
+  standard: { claude: { claudeModel: 'sonnet' }, codex: { codexEffort: 'medium' } },
+  top: { claude: { claudeModel: 'opus' }, codex: { codexEffort: 'high' } },
+};
+const powerOptions = (backend, power = 'standard') => ({ ...POWER[power]?.[backend] });
+
+// Top when a matched rule, or a keyword of one, is marked "power": "top"; standard otherwise.
+function needPower(prompt, rules = loadRules(), matched = []) {
+  const top = rules.catalog.find((r) => r.route === 'frontier' && r.power === 'top'
+    && (matched.includes(r.id) || (r.keywords || []).some((k) => keywordRe(k).test(prompt))));
+  return top ? { power: 'top', why: `${top.id} needs the top model` } : { power: 'standard', why: null };
 }
+
+// Share of a 5-hour window one task usually takes, until this machine's log has enough of its own.
+// From the 75th percentile of a real log on 2026-12-14 (Opus ~6%, Sonnet and Codex medium ~2%); Codex high had no
+// samples, so its figure is a guess.
+const DEFAULT_COST = { claude: { standard: 0.03, top: 0.07 }, codex: { standard: 0.02, top: 0.05 } };
+const COST_SAMPLES = 20, COST_MIN_SAMPLES = 3;
+
+// Entries logged before power was recorded: Opus or Codex at high effort counts as top.
+function powerOf(e) {
+  if (e.power) return e.power;
+  if (e.backend === 'claude') return /opus/.test(e.model || '') ? 'top' : /sonnet/.test(e.model || '') ? 'standard' : null;
+  if (e.backend === 'codex') return /high/.test(e.effort || e.requestedEffort || '') ? 'top' : 'standard';
+  return null;
+}
+
+// { claude: { standard, top }, codex: { standard, top } }: the 75th percentile of the last 20 successful calls
+// of each kind, in shares of the 5-hour window, or the default with fewer than 3.
+function taskCosts(lines) {
+  if (!lines) { try { lines = fs.readFileSync(USAGE_LOG, 'utf8').split('\n').filter(Boolean); } catch { lines = []; } }
+  const seen = {};
+  for (const l of lines) {
+    const e = typeof l === 'string' ? safeJson(l) : l;
+    const p = e.ok && typeof e.quota === 'number' && DEFAULT_COST[e.backend] ? powerOf(e) : null;
+    if (p) (seen[`${e.backend}:${p}`] ||= []).push(e.quota);
+  }
+  const out = {};
+  for (const [b, byPower] of Object.entries(DEFAULT_COST)) {
+    out[b] = {};
+    for (const [p, fallback] of Object.entries(byPower)) {
+      const q = (seen[`${b}:${p}`] || []).slice(-COST_SAMPLES).sort((x, y) => x - y);
+      out[b][p] = q.length >= COST_MIN_SAMPLES ? Math.max(0.01, q[Math.floor(q.length * 0.75)]) : fallback;
+    }
+  }
+  return out;
+}
+
+const NO_CLI = 'no agent CLI found: install and sign in to Claude Code (`claude`) or Codex (`codex`), then try again. **Fuseway: Check Setup** shows what is missing.';
+
+// Picks the subscription for frontier work. A subscription fits when its room left after the reserve covers what a
+// task at this power usually costs there. Top work tries top on both first, then standard; among those that fit,
+// fuseway.frontier's preference wins, else the one with the most room left after the task. With nothing fitting,
+// the one with the most room left runs it at standard.
+function pickFrontier(limits, { power = 'standard', prefer = 'balance', now = Date.now(), reserve = { claude: 0.2, codex: 0 },
+  installed = { claude: true, codex: true }, costs = DEFAULT_COST } = {}) {
+  if (prefer === 'grok') return { backend: 'grok', power, why: 'Grok selected explicitly; quota headroom unavailable' };
+  const pool = ['claude', 'codex'].filter((b) => installed[b]);
+  if (!pool.length) throw new Error(NO_CLI);
+  // In shares of the whole window, the same units as costs.
+  const room = Object.fromEntries(pool.map((b) => [b, headroom(limits[b], now, reserve[b] || 0) * (1 - (reserve[b] || 0))]));
+  const current = (b) => limits[b] && (limits[b].resetsAt * 1000 >= now || limits[b].weekUsed !== undefined);
+  const pct = (x) => `${Math.round(x * 100)}%`;
+  const status = `left after reserve: ${pool.map((b) => `${LABELS[b]} ${current(b) ? pct(room[b]) : 'no current reading'}`).join(', ')}`;
+  for (const p of power === 'top' ? ['top', 'standard'] : ['standard']) {
+    const fits = pool.filter((b) => room[b] >= costs[b][p]);
+    if (!fits.length) continue;
+    const preferred = prefer !== 'balance' && fits.includes(prefer);
+    const backend = preferred ? prefer : fits.reduce((a, b) => (room[b] - costs[b][p] > room[a] - costs[a][p] ? b : a));
+    const short = pool.filter((b) => !fits.includes(b)).map((b) => `${LABELS[b]} can't cover a ${p} task (~${pct(costs[b][p])})`);
+    const why = [status, ...short, ...(p !== power ? ['no room for the top model: standard instead'] : []), ...(preferred ? ['preferred'] : [])].join('; ');
+    return { backend, power: p, why };
+  }
+  const backend = pool.reduce((a, b) => (room[b] > room[a] ? b : a));
+  return { backend, power: 'standard', why: `${status}; both nearly out` };
+}
+
+// local-first when a local model is set up (`fuseway model`) and fuseway.useLocalModel is on; otherwise every
+// request goes to a subscription.
+const routingMode = (useLocalModel = true, localConfigured = false) => (useLocalModel && localConfigured ? 'local-first' : 'subscriptions');
 
 function claudeWindow(info) {
   const w = info?.unifiedWindows?.five_hour;
@@ -451,7 +491,7 @@ function spawnCli(bin, args, { cwd, signal, onLine } = {}) {
 // Returns { text, sessionId, model, inTok, outTok }; throws BackendError (with .limited) on failure.
 async function run(backend, opts) {
   const start = Date.now();
-  const entry = { backend, ok: false, execution: opts.execution || 'agent' };
+  const entry = { backend, ok: false, execution: opts.execution || 'agent', ...(backend !== 'local' && opts.power && { power: opts.power }) };
   const window = () => (backend === 'local' ? null : readLimits()[backend]);
   const before = window();
   try {
@@ -703,4 +743,4 @@ function usageMarkdown(hours = 5, now = Date.now()) {
 
 const localConfig = () => readJson(LOCAL_CONFIG, null);
 
-module.exports = { installed, headroom, keywordRe, failureReason, displayModel, unfinished, loadSkills, matchSkill, skillNote, attachmentNote, attachmentDirs, grokState, grokEvent, isContinuation, localExecution, routingSnapshot, versionMarkdown, statusMarkdown, sessionModels, localConfig, LABELS, DEFAULT_RULES, loadRules, applyRules, keywordHit, matcherPrompt, classify, classifyWith, freeShadows, offline, pickFrontier, readLimits, run, plan, usageMarkdown, sessionInfo, claudeEvent, claudeState, codexEvent, codexState, claudeWindow, codexWindow, askQwen, askHaiku, BackendError };
+module.exports = { installed, headroom, keywordRe, failureReason, displayModel, unfinished, loadSkills, matchSkill, skillNote, attachmentNote, attachmentDirs, grokState, grokEvent, isContinuation, localExecution, routingSnapshot, versionMarkdown, statusMarkdown, sessionModels, localConfig, LABELS, DEFAULT_RULES, loadRules, applyRules, keywordHit, matcherPrompt, classify, POWER, DEFAULT_COST, powerOptions, needPower, taskCosts, pickFrontier, routingMode, readLimits, run, plan, usageMarkdown, sessionInfo, claudeEvent, claudeState, codexEvent, codexState, claudeWindow, codexWindow, askQwen, askHaiku, BackendError };
